@@ -8,8 +8,6 @@ Pick a device in the sidebar, press **Start**, and its screen appears in the mai
 
 ## Screenshots
 
-> Illustrations of the interface (AI-generated, with placeholder device names and sample screen content), not captures of a real phone.
-
 | Pick a device and press Start | Live mirrored screen | Mirroring any app |
 |---|---|---|
 | ![Start screen](docs/images/start.png) | ![Mirrored screen](docs/images/mirror.png) | ![Mirrored settings](docs/images/settings.png) |
