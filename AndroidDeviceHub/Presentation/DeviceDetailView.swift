@@ -52,7 +52,12 @@ struct DeviceDetailView: View {
         GeometryReader { proxy in
             let size = fittedSize(in: proxy.size)
             ScrollView([.horizontal, .vertical]) {
-                VideoDisplayView(layer: session.displayLayer)
+                VideoDisplayView(
+                    layer: session.displayLayer,
+                    onTouch: { session.sendTouch($0, at: $1) },
+                    onScroll: { session.sendScroll(at: $0, horizontal: $1, vertical: $2) },
+                    onKey: { session.sendKey($0) },
+                    onText: { session.sendText($0) })
                     .frame(width: size.width, height: size.height)
                     .frame(
                         minWidth: proxy.size.width, minHeight: proxy.size.height)

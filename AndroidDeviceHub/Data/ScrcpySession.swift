@@ -24,7 +24,7 @@ private final class LogBuffer: @unchecked Sendable {
 }
 
 /// Blocking TCP client for the forwarded scrcpy socket.
-private final class SocketReader: @unchecked Sendable {
+final class SocketReader: @unchecked Sendable {
     private let fd: Int32
 
     private init(fd: Int32) { self.fd = fd }
@@ -61,6 +61,17 @@ private final class SocketReader: @unchecked Sendable {
         return buffer
     }
 
+    func write(_ bytes: [UInt8]) {
+        var offset = 0
+        while offset < bytes.count {
+            let sent = bytes.withUnsafeBytes {
+                send(fd, $0.baseAddress! + offset, bytes.count - offset, 0)
+            }
+            if sent <= 0 { return }
+            offset += sent
+        }
+    }
+
     /// Receive timeout in seconds; 0 disables it.
     func setReceiveTimeout(_ seconds: Int) {
         var value = timeval(tv_sec: seconds, tv_usec: 0)
@@ -78,6 +89,7 @@ private final class StreamControl: @unchecked Sendable {
     private let lock = NSLock()
     private var cancelled = false
     private var socket: SocketReader?
+    private var controlSocket: SocketReader?
 
     var isCancelled: Bool {
         lock.lock()
@@ -94,10 +106,18 @@ private final class StreamControl: @unchecked Sendable {
         return !cancelled
     }
 
+    func setControlSocket(_ socket: SocketReader) {
+        lock.lock()
+        controlSocket = socket
+        if cancelled { socket.shutdown() }
+        lock.unlock()
+    }
+
     func cancel() {
         lock.lock()
         cancelled = true
         socket?.shutdown()
+        controlSocket?.shutdown()
         lock.unlock()
     }
 }
@@ -144,6 +164,9 @@ final class ScrcpySession {
     @ObservationIgnored private let serverPath: String
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var serverProcess: Process?
+    /// Whether mouse and keyboard input reaches the phone.
+    var controlEnabled = true
+    @ObservationIgnored let sender = ControlSender()
     @ObservationIgnored private var control: StreamControl?
     /// After a dropped frame, later P-frames would decode wrongly until the next key frame.
     @ObservationIgnored private var waitingForKey = true
@@ -186,7 +209,7 @@ final class ScrcpySession {
                 "-s", serial, "shell",
                 "CLASSPATH=\(Self.remoteJar)", "app_process", "/", "com.genymobile.scrcpy.Server",
                 Self.serverVersion, "scid=\(scid)", "tunnel_forward=true", "video=true",
-                "audio=false", "control=false", "video_codec=h264", "send_frame_meta=true",
+                "audio=false", "control=true", "video_codec=h264", "send_frame_meta=true",
                 "cleanup=false",
             ])
             let output = Pipe()
@@ -202,9 +225,10 @@ final class ScrcpySession {
 
             let control = StreamControl()
             self.control = control
+            let sender = sender
             Thread.detachNewThread { [weak self] in
                 Self.stream(
-                    port: port, control: control, log: log,
+                    port: port, control: control, sender: sender, log: log,
                     onSize: { width, height in
                         DispatchQueue.main.async {
                             MainActor.assumeIsolated {
@@ -233,6 +257,43 @@ final class ScrcpySession {
         }
     }
 
+    // MARK: - Input
+
+    /// True when the phone accepts input from this app right now.
+    var canControl: Bool { controlEnabled && status == .running && sender.isConnected }
+
+    /// `point` is normalized (0...1) inside the displayed video, origin top-left.
+    func sendTouch(_ action: TouchAction, at point: CGPoint) {
+        guard canControl, let (x, y, w, h) = devicePoint(point) else { return }
+        sender.send(ControlMessage.touch(action, x: x, y: y, width: w, height: h))
+    }
+
+    func sendScroll(at point: CGPoint, horizontal: Double, vertical: Double) {
+        guard canControl, let (x, y, w, h) = devicePoint(point) else { return }
+        sender.send(ControlMessage.scroll(
+            x: x, y: y, width: w, height: h, horizontal: horizontal, vertical: vertical))
+    }
+
+    func sendKey(_ keycode: UInt32) {
+        guard sender.isConnected else { return }
+        sender.send(ControlMessage.keycode(action: .down, keycode: keycode))
+        sender.send(ControlMessage.keycode(action: .up, keycode: keycode))
+    }
+
+    func sendText(_ text: String) {
+        guard canControl, let message = ControlMessage.text(text) else { return }
+        sender.send(message)
+    }
+
+    private func devicePoint(_ point: CGPoint) -> (Int32, Int32, UInt16, UInt16)? {
+        guard videoSize.width >= 1, videoSize.height >= 1 else { return nil }
+        let width = UInt16(min(videoSize.width, 65535))
+        let height = UInt16(min(videoSize.height, 65535))
+        let x = Int32(max(0, min(1, point.x)) * Double(width - 1))
+        let y = Int32(max(0, min(1, point.y)) * Double(height - 1))
+        return (x, y, width, height)
+    }
+
     /// `synchronously` is for app termination, where detached cleanup would never run.
     func stop(synchronously: Bool = false) {
         generation += 1
@@ -244,7 +305,7 @@ final class ScrcpySession {
     // MARK: - Streaming (dedicated thread)
 
     private nonisolated static func stream(
-        port: UInt16, control: StreamControl, log: LogBuffer,
+        port: UInt16, control: StreamControl, sender: ControlSender, log: LogBuffer,
         onSize: @escaping @Sendable (UInt32, UInt32) -> Void,
         onSample: @escaping @Sendable (UncheckedSample, Bool) -> Void,
         onFinish: @escaping @Sendable (ScrcpyError) -> Void
@@ -270,6 +331,18 @@ final class ScrcpySession {
             return
         }
         defer { socket.close() }
+
+        // Second connection: control (the server accepts video first, then control).
+        if let controlSocket = SocketReader.connect(port: port) {
+            control.setControlSocket(controlSocket)
+            sender.attach(controlSocket)
+            Thread.detachNewThread {
+                // Drain device messages (clipboard, acks) so the server never blocks on us.
+                while controlSocket.readExactly(1) != nil {}
+                controlSocket.close()
+            }
+        }
+        defer { sender.attach(nil) }
 
         // 64-byte device name, then 4-byte codec id (scrcpy 4.1 has no size in the codec meta).
         guard socket.readExactly(64) != nil, socket.readExactly(4) != nil else {

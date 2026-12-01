@@ -93,6 +93,17 @@ struct DeviceHubView: View {
             .disabled(runningSession == nil)
         }
         ToolbarItem {
+            Toggle(
+                "Control", systemImage: "cursorarrow.click",
+                isOn: Binding(
+                    get: { activeSession?.controlEnabled ?? true },
+                    set: { activeSession?.controlEnabled = $0 })
+            )
+            .toggleStyle(.button)
+            .help("Send mouse and keyboard input to the phone")
+            .disabled(activeSession == nil)
+        }
+        ToolbarItem {
             Button("Stop", systemImage: "stop.fill") { activeSession?.stop() }
                 .disabled(activeSession == nil)
         }

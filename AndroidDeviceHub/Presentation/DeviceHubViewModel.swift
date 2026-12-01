@@ -81,6 +81,11 @@ final class DeviceHubViewModel {
     }
 
     func sendKey(_ key: AndroidKey, to device: AndroidDevice) async {
+        if let session = sessions[device.id], session.status == .running,
+           session.sender.isConnected {
+            session.sendKey(UInt32(key.rawValue))
+            return
+        }
         do {
             _ = try await Adb(path: AppSettings.adbPath).run(
                 ["-s", device.id, "shell", "input", "keyevent", String(key.rawValue)])
