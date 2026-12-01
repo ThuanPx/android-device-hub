@@ -6,14 +6,29 @@ enum TouchAction: UInt8 {
     case move = 2
 }
 
+enum Pointer {
+    case finger
+    case virtualFinger
+
+    /// scrcpy's generic finger (-2) and virtual finger (-3) pointer ids.
+    var id: UInt64 {
+        switch self {
+        case .finger: UInt64.max - 1
+        case .virtualFinger: UInt64.max - 2
+        }
+    }
+}
+
 /// scrcpy 4.1 control messages (big-endian, see scrcpy's `control_msg.h`).
 enum ControlMessage {
     private static let injectKeycode: UInt8 = 0
     private static let injectText: UInt8 = 1
     private static let injectTouch: UInt8 = 2
     private static let injectScroll: UInt8 = 3
-    /// Pointer id scrcpy uses for a generic finger.
-    private static let fingerPointerID: UInt64 = UInt64.max - 1
+    private static let backOrScreenOn: UInt8 = 4
+    private static let setClipboardType: UInt8 = 9
+    private static let getClipboardType: UInt8 = 8
+    private static let setDisplayPowerType: UInt8 = 10
     private static let maxTextBytes = 300
 
     static func keycode(action: TouchAction, keycode: UInt32) -> [UInt8] {
@@ -40,10 +55,11 @@ enum ControlMessage {
 
     /// `x`/`y` are device pixels inside `width` x `height`.
     static func touch(
-        _ action: TouchAction, x: Int32, y: Int32, width: UInt16, height: UInt16
+        _ action: TouchAction, pointer: Pointer = .finger, x: Int32, y: Int32, width: UInt16,
+        height: UInt16
     ) -> [UInt8] {
         var bytes: [UInt8] = [injectTouch, action.rawValue]
-        bytes += be(fingerPointerID)
+        bytes += be(pointer.id)
         bytes += be(UInt32(bitPattern: x)) + be(UInt32(bitPattern: y))
         bytes += be(width) + be(height)
         bytes += be(action == .up ? UInt16(0) : UInt16(0xFFFF))  // pressure, 16-bit fixed point
@@ -63,6 +79,23 @@ enum ControlMessage {
         bytes += be(UInt32(0))
         return bytes
     }
+
+    static let expandNotificationPanel: [UInt8] = [5]
+    static let expandSettingsPanel: [UInt8] = [6]
+    static let collapsePanels: [UInt8] = [7]
+    static let rotateDevice: [UInt8] = [11]
+    /// Makes the encoder restart, which produces a key frame right away.
+    static let resetVideo: [UInt8] = [17]
+
+    /// Asks the device to copy (1) or cut (2) the selection and report its clipboard.
+    static func getClipboard(copyKey: UInt8) -> [UInt8] { [getClipboardType, copyKey] }
+
+    static func setClipboard(sequence: UInt64, text: String, paste: Bool) -> [UInt8] {
+        let utf8 = Array(text.utf8)
+        return [setClipboardType] + be(sequence) + [paste ? 1 : 0] + be(UInt32(utf8.count)) + utf8
+    }
+
+    static func setDisplayPower(on: Bool) -> [UInt8] { [setDisplayPowerType, on ? 1 : 0] }
 
     private static func fixedPoint(_ value: Double) -> UInt16 {
         let clamped = max(-1, min(1, value))
@@ -90,6 +123,14 @@ final class ControlSender: @unchecked Sendable {
         lock.lock()
         self.socket = socket
         lock.unlock()
+    }
+
+    /// Writes on the caller's thread; for shutdown, where the queue would be too late.
+    func sendNow(_ bytes: [UInt8]) {
+        lock.lock()
+        let socket = socket
+        lock.unlock()
+        socket?.write(bytes)
     }
 
     func send(_ bytes: [UInt8]) {

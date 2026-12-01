@@ -56,8 +56,12 @@ struct DeviceDetailView: View {
                     layer: session.displayLayer,
                     onTouch: { session.sendTouch($0, at: $1) },
                     onScroll: { session.sendScroll(at: $0, horizontal: $1, vertical: $2) },
+                    onPinch: { session.pinch($0, at: $1, total: $2) },
                     onKey: { session.sendKey($0) },
-                    onText: { session.sendText($0) })
+                    onText: { session.sendText($0) },
+                    onMarkedText: { session.markedText = $0 },
+                    onCopy: { session.copyToMac(cut: $0) },
+                    onPaste: { session.pasteFromMac() })
                     .frame(width: size.width, height: size.height)
                     .frame(
                         minWidth: proxy.size.width, minHeight: proxy.size.height)
@@ -65,6 +69,17 @@ struct DeviceDetailView: View {
             .scrollDisabled(zoom <= 1)
         }
         .padding(12)
+        .overlay(alignment: .bottom) {
+            if !session.markedText.isEmpty {
+                Text(session.markedText)
+                    .font(.title3)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(.regularMaterial, in: .capsule)
+                    .padding(.bottom, 24)
+                    .allowsHitTesting(false)
+            }
+        }
     }
 
     private func fittedSize(in available: CGSize) -> CGSize {

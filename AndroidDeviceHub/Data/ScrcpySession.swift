@@ -1,3 +1,4 @@
+import AppKit
 import AVFoundation
 import Darwin
 import Foundation
@@ -129,6 +130,13 @@ private struct RendererBox: @unchecked Sendable {
     let renderer: AVSampleBufferVideoRenderer
 }
 
+/// Encoder limits; 0 leaves the server default.
+struct StreamOptions: Equatable, Sendable {
+    var maxSize = 0
+    var bitRateMbps = 8
+    var maxFPS = 0
+}
+
 enum ScrcpyError: LocalizedError {
     case tunnel(String)
     case connectTimeout(String)
@@ -161,7 +169,21 @@ final class ScrcpySession {
     private(set) var videoSize: CGSize = .zero
     /// Multiplier on the fit-to-window size; 1 = fit.
     var zoom = 1.0
+    /// IME composition in progress (e.g. Telex), shown because the phone only gets the result.
+    var markedText = ""
+    private(set) var isRecording = false
+    private(set) var isScreenOff = false
+    private(set) var stayAwake = false
+    private(set) var showTouches = false
     @ObservationIgnored let displayLayer = AVSampleBufferDisplayLayer()
+    @ObservationIgnored private let recorderHolder = RecorderHolder()
+    @ObservationIgnored private var recorder: Recorder?
+    @ObservationIgnored private var clipboardSequence: UInt64 = 0
+    @ObservationIgnored private var pinch: (center: CGPoint, base: Double, last: (CGPoint, CGPoint))?
+    /// Device settings as found before the app changed them, restored on stop.
+    @ObservationIgnored private var originalStayAwake: String?
+    @ObservationIgnored private var originalShowTouches: String?
+    @ObservationIgnored private let options: StreamOptions
 
     @ObservationIgnored private let adb: Adb
     @ObservationIgnored private let serverPath: String
@@ -172,10 +194,11 @@ final class ScrcpySession {
     @ObservationIgnored private var forwardPort: UInt16?
     @ObservationIgnored private var log = LogBuffer()
 
-    init(serial: String, adb: Adb, serverPath: String) {
+    init(serial: String, adb: Adb, serverPath: String, options: StreamOptions = StreamOptions()) {
         self.serial = serial
         self.adb = adb
         self.serverPath = serverPath
+        self.options = options
     }
 
     func start() async {
@@ -203,13 +226,19 @@ final class ScrcpySession {
             }
             forwardPort = port
 
-            let server = adb.process([
+            var serverArgs = [
                 "-s", serial, "shell",
                 "CLASSPATH=\(Self.remoteJar)", "app_process", "/", "com.genymobile.scrcpy.Server",
                 Self.serverVersion, "scid=\(scid)", "tunnel_forward=true", "video=true",
                 "audio=false", "control=true", "video_codec=h264", "send_frame_meta=true",
                 "cleanup=false",
-            ])
+            ]
+            if options.maxSize > 0 { serverArgs.append("max_size=\(options.maxSize)") }
+            if options.bitRateMbps > 0 {
+                serverArgs.append("video_bit_rate=\(options.bitRateMbps * 1_000_000)")
+            }
+            if options.maxFPS > 0 { serverArgs.append("max_fps=\(options.maxFPS)") }
+            let server = adb.process(serverArgs)
             let output = Pipe()
             server.standardOutput = output
             server.standardError = output
@@ -225,10 +254,17 @@ final class ScrcpySession {
             self.control = control
             let sender = sender
             let renderer = RendererBox(renderer: displayLayer.sampleBufferRenderer)
+            let recorderHolder = recorderHolder
             Thread.detachNewThread { [weak self] in
                 Self.stream(
                     port: port, control: control, sender: sender, log: log,
-                    renderer: renderer,
+                    renderer: renderer, recorder: recorderHolder,
+                    onClipboard: { text in
+                        DispatchQueue.main.async {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(text, forType: .string)
+                        }
+                    },
                     onSize: { width, height in
                         DispatchQueue.main.async {
                             MainActor.assumeIsolated {
@@ -273,9 +309,156 @@ final class ScrcpySession {
         sender.send(ControlMessage.keycode(action: .up, keycode: keycode))
     }
 
+    /// ASCII is injected as key events; anything else (e.g. Vietnamese) goes through the
+    /// device clipboard, because scrcpy cannot inject non-ASCII characters.
     func sendText(_ text: String) {
-        guard canControl, let message = ControlMessage.text(text) else { return }
-        sender.send(message)
+        guard canControl, !text.isEmpty else { return }
+        let isPlainASCII = text.unicodeScalars.allSatisfy { $0.value >= 32 && $0.value < 127 }
+        if isPlainASCII, let message = ControlMessage.text(text) {
+            sender.send(message)
+        } else {
+            sendClipboard(text, paste: true)
+        }
+    }
+
+    func sendClipboard(_ text: String, paste: Bool) {
+        guard canControl else { return }
+        clipboardSequence += 1
+        sender.send(ControlMessage.setClipboard(sequence: clipboardSequence, text: text, paste: paste))
+    }
+
+    /// Cmd+V: puts the Mac clipboard on the phone and pastes it.
+    func pasteFromMac() {
+        guard let text = NSPasteboard.general.string(forType: .string), !text.isEmpty else { return }
+        sendClipboard(text, paste: true)
+    }
+
+    /// Cmd+C / Cmd+X: the phone copies (or cuts) and its clipboard lands on the Mac.
+    func copyToMac(cut: Bool) {
+        guard canControl else { return }
+        sender.send(ControlMessage.getClipboard(copyKey: cut ? 2 : 1))
+    }
+
+    func expandNotifications() { sendRaw(ControlMessage.expandNotificationPanel) }
+    func expandQuickSettings() { sendRaw(ControlMessage.expandSettingsPanel) }
+    func collapsePanels() { sendRaw(ControlMessage.collapsePanels) }
+    func rotateDevice() { sendRaw(ControlMessage.rotateDevice) }
+
+    private func sendRaw(_ bytes: [UInt8]) {
+        guard canControl else { return }
+        sender.send(bytes)
+    }
+
+    func setScreenOff(_ off: Bool) {
+        guard canControl else { return }
+        sender.send(ControlMessage.setDisplayPower(on: !off))
+        isScreenOff = off
+    }
+
+    // MARK: Pinch (two virtual fingers mirrored around the cursor)
+
+    /// `total` is the accumulated trackpad magnification since the gesture began.
+    func pinch(_ phase: NSEvent.Phase, at point: CGPoint, total: Double) {
+        guard canControl, videoSize.width >= 1 else { return }
+        switch phase {
+        case .began:
+            let center = CGPoint(
+                x: max(0.15, min(0.85, point.x)), y: max(0.15, min(0.85, point.y)))
+            let base = 0.06
+            let fingers = pinchFingers(center: center, distance: base)
+            pinch = (center, base, fingers)
+            sendPinch(.down, fingers)
+        case .changed:
+            guard let current = pinch else { return }
+            let limit = min(current.center.x, 1 - current.center.x) - 0.01
+            let distance = max(0.01, min(limit, current.base * max(0.1, 1 + total * 2)))
+            let fingers = pinchFingers(center: current.center, distance: distance)
+            pinch?.last = fingers
+            sendPinch(.move, fingers)
+        case .ended, .cancelled:
+            guard let current = pinch else { return }
+            sendPinch(.up, current.last)
+            pinch = nil
+        default:
+            break
+        }
+    }
+
+    private func pinchFingers(center: CGPoint, distance: Double) -> (CGPoint, CGPoint) {
+        (CGPoint(x: center.x - distance, y: center.y), CGPoint(x: center.x + distance, y: center.y))
+    }
+
+    private func sendPinch(_ action: TouchAction, _ fingers: (CGPoint, CGPoint)) {
+        for (pointer, point) in [(Pointer.finger, fingers.0), (.virtualFinger, fingers.1)] {
+            guard let (x, y, w, h) = devicePoint(point) else { continue }
+            sender.send(ControlMessage.touch(action, pointer: pointer, x: x, y: y, width: w, height: h))
+        }
+    }
+
+    // MARK: Recording
+
+    func startRecording(to url: URL) throws {
+        guard status == .running, !isRecording else { return }
+        let recorder = try Recorder(url: url)
+        self.recorder = recorder
+        recorderHolder.recorder = recorder
+        isRecording = true
+        // Recording starts at a key frame; ask for one now instead of waiting up to 10 s.
+        if sender.isConnected { sender.send(ControlMessage.resetVideo) }
+    }
+
+    /// Returns an error message if the file could not be finalized.
+    func stopRecording() async -> String? {
+        guard let recorder else { return nil }
+        recorderHolder.recorder = nil
+        self.recorder = nil
+        isRecording = false
+        return await recorder.finish()
+    }
+
+    // MARK: Device options (adb settings)
+
+    func setStayAwake(_ on: Bool) {
+        stayAwake = on
+        Task { _ = try? await adb.run(["-s", serial, "shell", "settings", "put", "global", "stay_on_while_plugged_in", on ? "3" : "0"]) }
+    }
+
+    func setShowTouches(_ on: Bool) {
+        showTouches = on
+        Task { _ = try? await adb.run(["-s", serial, "shell", "settings", "put", "system", "show_touches", on ? "1" : "0"]) }
+    }
+
+    private func refreshDeviceOptions() async {
+        let awake = try? await adb.runText(
+            ["-s", serial, "shell", "settings", "get", "global", "stay_on_while_plugged_in"])
+        let touches = try? await adb.runText(
+            ["-s", serial, "shell", "settings", "get", "system", "show_touches"])
+        let awakeValue = awake?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let touchesValue = touches?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if originalStayAwake == nil { originalStayAwake = awakeValue }
+        if originalShowTouches == nil { originalShowTouches = touchesValue }
+        stayAwake = (Int(awakeValue ?? "0") ?? 0) != 0
+        showTouches = touchesValue == "1"
+    }
+
+    /// Puts back what the app changed; the phone should not stay awake or draw touches after.
+    private func restoreDeviceOptions(synchronously: Bool) {
+        let restores: [[String]] = [
+            originalStayAwake.map { ["-s", serial, "shell", "settings", "put", "global", "stay_on_while_plugged_in", $0] },
+            originalShowTouches.map { ["-s", serial, "shell", "settings", "put", "system", "show_touches", $0] },
+        ].compactMap { $0 }
+        originalStayAwake = nil
+        originalShowTouches = nil
+        stayAwake = false
+        showTouches = false
+        for args in restores where args.last != "null" {
+            if synchronously {
+                adb.runBlocking(args)
+            } else {
+                let adb = adb
+                Task.detached { _ = try? await adb.run(args) }
+            }
+        }
     }
 
     private func devicePoint(_ point: CGPoint) -> (Int32, Int32, UInt16, UInt16)? {
@@ -290,6 +473,16 @@ final class ScrcpySession {
     /// `synchronously` is for app termination, where detached cleanup would never run.
     func stop(synchronously: Bool = false) {
         generation += 1
+        if isScreenOff { sender.sendNow(ControlMessage.setDisplayPower(on: true)) }
+        isScreenOff = false
+        markedText = ""
+        if status == .running { restoreDeviceOptions(synchronously: synchronously) }
+        if let recorder {
+            recorderHolder.recorder = nil
+            self.recorder = nil
+            isRecording = false
+            Task.detached { _ = await recorder.finish() }
+        }
         teardown(synchronously: synchronously)
         status = .idle
         videoSize = .zero
@@ -299,7 +492,8 @@ final class ScrcpySession {
 
     private nonisolated static func stream(
         port: UInt16, control: StreamControl, sender: ControlSender, log: LogBuffer,
-        renderer: RendererBox,
+        renderer: RendererBox, recorder: RecorderHolder,
+        onClipboard: @escaping @Sendable (String) -> Void,
         onSize: @escaping @Sendable (UInt32, UInt32) -> Void,
         onFinish: @escaping @Sendable (ScrcpyError) -> Void
     ) {
@@ -330,8 +524,7 @@ final class ScrcpySession {
             control.setControlSocket(controlSocket)
             sender.attach(controlSocket)
             Thread.detachNewThread {
-                // Drain device messages (clipboard, acks) so the server never blocks on us.
-                while controlSocket.readExactly(1) != nil {}
+                Self.readDeviceMessages(from: controlSocket, onClipboard: onClipboard)
                 controlSocket.close()
             }
         }
@@ -370,9 +563,33 @@ final class ScrcpySession {
                 // frame, and scrcpy's default key-frame interval is 10 s.
                 if renderer.renderer.status == .failed { renderer.renderer.flush() }
                 renderer.renderer.enqueue(sample)
+                recorder.recorder?.append(sample, isKey: isKey)
             }
         }
         if !control.isCancelled { onFinish(.streamEnded(log.text)) }
+    }
+
+    /// Reads device -> client messages; the device clipboard is forwarded, the rest is discarded.
+    private nonisolated static func readDeviceMessages(
+        from socket: SocketReader, onClipboard: @Sendable (String) -> Void
+    ) {
+        while let type = socket.readExactly(1) {
+            switch type[0] {
+            case 0:  // clipboard: u32 length + UTF-8
+                guard let head = socket.readExactly(4) else { return }
+                let length = Int(be32(head, 0))
+                guard length <= 4_000_000, let body = socket.readExactly(length) else { return }
+                onClipboard(String(decoding: body, as: UTF8.self))
+            case 1:  // clipboard ack: u64 sequence
+                guard socket.readExactly(8) != nil else { return }
+            case 2:  // uhid output: u16 id, u16 size, data
+                guard let head = socket.readExactly(4),
+                      socket.readExactly(Int(head[2]) << 8 | Int(head[3])) != nil
+                else { return }
+            default:
+                return
+            }
+        }
     }
 
     private nonisolated static func be32(_ bytes: [UInt8], _ offset: Int) -> UInt32 {
@@ -385,7 +602,10 @@ final class ScrcpySession {
     fileprivate func setSize(width: UInt32, height: UInt32, generation: Int) {
         guard generation == self.generation else { return }
         videoSize = CGSize(width: Int(width), height: Int(height))
-        status = .running
+        if status != .running {
+            status = .running
+            Task { await refreshDeviceOptions() }
+        }
     }
 
     fileprivate func finish(generation: Int, error: ScrcpyError) {

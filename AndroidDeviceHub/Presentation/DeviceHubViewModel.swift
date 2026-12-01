@@ -21,6 +21,8 @@ final class DeviceHubViewModel {
     var selection: AndroidDevice.ID?
     var searchText = ""
     var errorMessage: String?
+    /// Result of a Wi-Fi switch or disconnect, shown in an alert.
+    var notice: String?
 
     let monitor: DeviceMonitor
     @ObservationIgnored private var sessions: [AndroidDevice.ID: ScrcpySession] = [:]
@@ -56,7 +58,7 @@ final class DeviceHubViewModel {
         if let existing = sessions[device.id] { return existing }
         let session = ScrcpySession(
             serial: device.id, adb: Adb(path: AppSettings.adbPath),
-            serverPath: AppSettings.serverPath)
+            serverPath: AppSettings.serverPath, options: AppSettings.streamOptions)
         sessions[device.id] = session
         return session
     }
@@ -123,29 +125,110 @@ final class DeviceHubViewModel {
         }
     }
 
-    /// Installs dropped .apk files; several files are treated as one app's split APKs.
-    func installAPKs(_ urls: [URL], on device: AndroidDevice) async {
+    /// Dropped `.apk` files are installed (several together = split APKs); every other file or
+    /// folder is pushed to /sdcard/Download, like scrcpy.
+    func handleDrop(_ urls: [URL], on device: AndroidDevice) async {
         let apks = urls.filter { $0.pathExtension.lowercased() == "apk" }
-        guard !apks.isEmpty else {
-            installStatus[device.id] = .failed("Only .apk files can be installed.")
-            return
-        }
-        let name = apks.count == 1 ? apks[0].lastPathComponent : "\(apks.count) APKs"
-        installStatus[device.id] = .installing(name)
-        var args = ["-s", device.id, apks.count == 1 ? "install" : "install-multiple", "-r"]
-        args += apks.map(\.path)
+        let others = urls.filter { $0.pathExtension.lowercased() != "apk" }
+        let adb = Adb(path: AppSettings.adbPath)
+        var done: [String] = []
         do {
-            _ = try await Adb(path: AppSettings.adbPath).run(args)
-            installStatus[device.id] = .installed(name)
-            try? await Task.sleep(for: .seconds(4))
-            if installStatus[device.id] == .installed(name) { installStatus[device.id] = nil }
+            if !apks.isEmpty {
+                let name = apks.count == 1 ? apks[0].lastPathComponent : "\(apks.count) APKs"
+                installStatus[device.id] = .installing(name)
+                var args = ["-s", device.id, apks.count == 1 ? "install" : "install-multiple", "-r"]
+                args += apks.map(\.path)
+                _ = try await adb.run(args)
+                done.append("Installed \(name)")
+            }
+            if !others.isEmpty {
+                let name = others.count == 1 ? others[0].lastPathComponent : "\(others.count) files"
+                installStatus[device.id] = .installing("\(name) → Download")
+                for url in others {
+                    _ = try await adb.run(["-s", device.id, "push", url.path, "/sdcard/Download/"])
+                }
+                done.append("Pushed \(name) to Download")
+            }
         } catch {
             installStatus[device.id] = .failed(error.localizedDescription)
+            return
         }
+        let message = done.joined(separator: ", ")
+        installStatus[device.id] = .installed(message)
+        try? await Task.sleep(for: .seconds(4))
+        if installStatus[device.id] == .installed(message) { installStatus[device.id] = nil }
     }
 
     func dismissInstallStatus(for device: AndroidDevice) {
         installStatus[device.id] = nil
+    }
+
+    func toggleRecording(for device: AndroidDevice) async {
+        let session = session(for: device)
+        if session.isRecording {
+            if let message = await session.stopRecording() { errorMessage = message }
+            return
+        }
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyyMMdd-HHmmss"
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.mpeg4Movie]
+        panel.nameFieldStringValue = "\(device.model)-\(formatter.string(from: .now)).mp4"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            try session.startRecording(to: url)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    // MARK: Wi-Fi
+
+    private var adb: Adb { Adb(path: AppSettings.adbPath) }
+
+    private func adbMessage(_ args: [String]) async -> String {
+        do {
+            let text = try await adb.runText(args).trimmingCharacters(in: .whitespacesAndNewlines)
+            return text.isEmpty ? "Done." : text
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
+    func wifiConnect(address: String) async -> String {
+        await adbMessage(["connect", address.trimmingCharacters(in: .whitespaces)])
+    }
+
+    func wifiPair(address: String, code: String) async -> String {
+        await adbMessage([
+            "pair", address.trimmingCharacters(in: .whitespaces),
+            code.trimmingCharacters(in: .whitespaces),
+        ])
+    }
+
+    /// `adb tcpip` + `adb connect` for a phone attached over USB.
+    func switchToWifi(_ device: AndroidDevice) async {
+        do {
+            let route = try await adb.runText([
+                "-s", device.id, "shell", "ip", "-f", "inet", "addr", "show", "wlan0",
+            ])
+            guard let range = route.range(of: #"inet (\d+\.\d+\.\d+\.\d+)"#, options: .regularExpression)
+            else {
+                notice = "\(device.model) has no Wi-Fi address. Connect it to Wi-Fi first."
+                return
+            }
+            let ip = route[range].dropFirst(5)
+            _ = try await adb.run(["-s", device.id, "tcpip", "5555"])
+            try? await Task.sleep(for: .seconds(1.5))
+            notice = await adbMessage(["connect", "\(ip):5555"])
+        } catch {
+            notice = error.localizedDescription
+        }
+    }
+
+    func disconnect(_ device: AndroidDevice) async {
+        sessions[device.id]?.stop()
+        notice = await adbMessage(["disconnect", device.id])
     }
 
     func stopAll() {

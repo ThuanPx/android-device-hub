@@ -2,6 +2,7 @@ import SwiftUI
 
 struct DeviceSidebarView: View {
     @Bindable var viewModel: DeviceHubViewModel
+    @State private var showWifiSheet = false
 
     var body: some View {
         List(selection: $viewModel.selection) {
@@ -9,10 +10,29 @@ struct DeviceSidebarView: View {
                 ForEach(viewModel.filteredDevices) { device in
                     DeviceRow(device: device, session: viewModel.existingSession(for: device))
                         .tag(device.id)
+                        .contextMenu {
+                            if device.id.contains(":") || device.id.contains("_adb-tls") {
+                                Button("Disconnect", systemImage: "wifi.slash") {
+                                    Task { await viewModel.disconnect(device) }
+                                }
+                            } else if device.state == .device {
+                                Button("Switch to Wi-Fi", systemImage: "wifi") {
+                                    Task { await viewModel.switchToWifi(device) }
+                                }
+                            }
+                        }
                 }
             }
         }
         .searchable(text: $viewModel.searchText, placement: .sidebar)
+        .safeAreaInset(edge: .bottom) {
+            Button("Connect over Wi-Fi…", systemImage: "wifi") { showWifiSheet = true }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+        }
+        .sheet(isPresented: $showWifiSheet) { WifiConnectSheet(viewModel: viewModel) }
         .overlay {
             if let message = viewModel.monitor.errorMessage {
                 ContentUnavailableView(
