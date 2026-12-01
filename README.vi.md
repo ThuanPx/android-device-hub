@@ -6,6 +6,14 @@
 
 Chọn máy ở sidebar, bấm **Start**, màn hình máy hiện ở vùng chính. Các máy đã Start vẫn tiếp tục stream ngầm khi bạn chuyển qua lại.
 
+## Ảnh minh họa
+
+> Ảnh minh họa giao diện (tạo bằng AI, tên máy và nội dung màn hình là dữ liệu mẫu), không phải ảnh chụp từ điện thoại thật.
+
+| Chọn máy và bấm Start | Màn hình máy đang stream | Hiển thị mọi ứng dụng |
+|---|---|---|
+| ![Màn hình chờ](docs/images/start.png) | ![Màn hình stream](docs/images/mirror.png) | ![Màn hình cài đặt](docs/images/settings.png) |
+
 ## Tính năng
 
 - Danh sách máy theo thời gian thực qua USB hoặc Wi-Fi, có tìm kiếm.

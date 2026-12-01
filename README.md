@@ -6,6 +6,14 @@ A native macOS app that shows and controls **all your real Android phones in one
 
 Pick a device in the sidebar, press **Start**, and its screen appears in the main pane. Started devices keep streaming in the background while you switch between them.
 
+## Screenshots
+
+> Illustrations of the interface (AI-generated, with placeholder device names and sample screen content), not captures of a real phone.
+
+| Pick a device and press Start | Live mirrored screen | Mirroring any app |
+|---|---|---|
+| ![Start screen](docs/images/start.png) | ![Mirrored screen](docs/images/mirror.png) | ![Mirrored settings](docs/images/settings.png) |
+
 ## Features
 
 - Live device list over USB or Wi-Fi, with search.
