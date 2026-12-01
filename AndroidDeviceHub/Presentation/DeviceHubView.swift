@@ -2,6 +2,7 @@ import SwiftUI
 
 struct DeviceHubView: View {
     @State private var viewModel = DeviceHubViewModel()
+    @State private var isDropTargeted = false
     @AppStorage(AppSettings.adbPathKey) private var adbPath = AppSettings.defaultAdbPath
     @AppStorage(AppSettings.serverPathKey) private var serverPath = AppSettings.defaultServerPath
 
@@ -44,6 +45,27 @@ struct DeviceHubView: View {
                 device: device, session: viewModel.session(for: device))
                 .id(device.id)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .dropDestination(for: URL.self) { urls, _ in
+                    guard device.state == .device else { return false }
+                    Task { await viewModel.installAPKs(urls, on: device) }
+                    return true
+                } isTargeted: { isDropTargeted = $0 }
+                .overlay {
+                    if isDropTargeted {
+                        RoundedRectangle(cornerRadius: 16)
+                            .strokeBorder(.tint, style: StrokeStyle(lineWidth: 3, dash: [10, 6]))
+                            .background(.tint.opacity(0.08), in: .rect(cornerRadius: 16))
+                            .overlay { Label("Drop APK to install", systemImage: "square.and.arrow.down").font(.title3) }
+                            .padding(10)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .overlay(alignment: .bottom) {
+                    if let status = viewModel.installStatus[device.id] {
+                        InstallBanner(status: status) { viewModel.dismissInstallStatus(for: device) }
+                            .padding(16)
+                    }
+                }
         } else {
             ContentUnavailableView("Select a device", systemImage: "smartphone")
         }
@@ -101,5 +123,35 @@ struct DeviceHubView: View {
     private func send(_ key: AndroidKey) {
         guard let device = viewModel.selectedDevice else { return }
         Task { await viewModel.sendKey(key, to: device) }
+    }
+}
+
+private struct InstallBanner: View {
+    let status: InstallStatus
+    let dismiss: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            switch status {
+            case .installing(let name):
+                ProgressView().controlSize(.small)
+                Text("Installing \(name)…")
+            case .installed(let name):
+                Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                Text("Installed \(name)")
+            case .failed(let message):
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                Text(message).lineLimit(3).textSelection(.enabled)
+            }
+            if case .installing = status {} else {
+                Button("Dismiss", systemImage: "xmark", action: dismiss)
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(.regularMaterial, in: .capsule)
+        .frame(maxWidth: 560)
     }
 }

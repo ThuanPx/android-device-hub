@@ -7,9 +7,17 @@ enum AndroidKey: Int {
     case recents = 187
 }
 
+enum InstallStatus: Equatable {
+    case installing(String)
+    case installed(String)
+    case failed(String)
+}
+
 @MainActor
 @Observable
 final class DeviceHubViewModel {
+    private(set) var installStatus: [AndroidDevice.ID: InstallStatus] = [:]
+
     var selection: AndroidDevice.ID?
     var searchText = ""
     var errorMessage: String?
@@ -113,6 +121,31 @@ final class DeviceHubViewModel {
         } catch {
             errorMessage = error.localizedDescription
         }
+    }
+
+    /// Installs dropped .apk files; several files are treated as one app's split APKs.
+    func installAPKs(_ urls: [URL], on device: AndroidDevice) async {
+        let apks = urls.filter { $0.pathExtension.lowercased() == "apk" }
+        guard !apks.isEmpty else {
+            installStatus[device.id] = .failed("Only .apk files can be installed.")
+            return
+        }
+        let name = apks.count == 1 ? apks[0].lastPathComponent : "\(apks.count) APKs"
+        installStatus[device.id] = .installing(name)
+        var args = ["-s", device.id, apks.count == 1 ? "install" : "install-multiple", "-r"]
+        args += apks.map(\.path)
+        do {
+            _ = try await Adb(path: AppSettings.adbPath).run(args)
+            installStatus[device.id] = .installed(name)
+            try? await Task.sleep(for: .seconds(4))
+            if installStatus[device.id] == .installed(name) { installStatus[device.id] = nil }
+        } catch {
+            installStatus[device.id] = .failed(error.localizedDescription)
+        }
+    }
+
+    func dismissInstallStatus(for device: AndroidDevice) {
+        installStatus[device.id] = nil
     }
 
     func stopAll() {
