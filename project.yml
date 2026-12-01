@@ -1,0 +1,29 @@
+name: AndroidDeviceHub
+options:
+  bundleIdPrefix: com.thuanpx
+  deploymentTarget:
+    macOS: "26.0"
+targets:
+  AndroidDeviceHub:
+    type: application
+    platform: macOS
+    sources: [AndroidDeviceHub]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.thuanpx.AndroidDeviceHub
+        PRODUCT_NAME: Android Device Hub
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Android Device Hub
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.developer-tools
+        ENABLE_APP_SANDBOX: NO
+        ENABLE_HARDENED_RUNTIME: NO
+        SWIFT_VERSION: "6.0"
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_IDENTITY: "-"
+schemes:
+  AndroidDeviceHub:
+    build:
+      targets:
+        AndroidDeviceHub: all
+    run:
+      config: Debug
