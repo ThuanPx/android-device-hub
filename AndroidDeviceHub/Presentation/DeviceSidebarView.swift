@@ -53,42 +53,80 @@ private struct DeviceRow: View {
     let device: AndroidDevice
     let session: ScrcpySession?
 
+    private var isRunning: Bool { session?.status == .running }
+
     var body: some View {
         HStack(spacing: 10) {
             Image(systemName: "smartphone")
-                .font(.title3)
-                .frame(width: 34, height: 34)
-                .glassEffect(
-                    .regular.tint(session?.status == .running ? .green.opacity(0.45) : nil),
-                    in: .circle)
+                .font(.system(size: 15, weight: .regular))
+                .frame(width: 32, height: 32)
+                .glassEffect(.regular, in: .circle)
+                .overlay(alignment: .bottomTrailing) {
+                    if isRunning {
+                        Circle()
+                            .fill(.green)
+                            .frame(width: 10, height: 10)
+                            .overlay { Circle().strokeBorder(.white.opacity(0.9), lineWidth: 1.5) }
+                            .offset(x: 2, y: 2)
+                    }
+                }
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                Text(device.model).font(.headline)
+                Text(device.model).font(.headline).lineLimit(1)
                 Text(device.state == .device ? device.id : device.state.label)
-                    .font(.subheadline)
+                    .font(.caption)
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
             }
-            Spacer(minLength: 8)
+            Spacer(minLength: 6)
             if let version = device.androidVersion {
-                Text(version).foregroundStyle(.secondary)
+                Text("Android \(version)")
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(.primary.opacity(0.08), in: .capsule)
+                    .fixedSize()
             }
             if let session, device.state == .device {
-                switch session.status {
-                case .idle, .failed:
-                    Button("Start", systemImage: "play.fill") { Task { await session.start() } }
-                        .labelStyle(.iconOnly)
-                        .buttonStyle(.borderless)
-                case .starting:
-                    ProgressView().controlSize(.small)
-                case .running:
-                    Button("Stop", systemImage: "stop.fill") { session.stop() }
-                        .labelStyle(.iconOnly)
-                        .buttonStyle(.borderless)
-                        .foregroundStyle(.green)
-                }
+                control(for: session)
             }
         }
         .opacity(device.state == .device ? 1 : 0.5)
-        .padding(.vertical, 2)
+        .padding(.vertical, 3)
+    }
+
+    @ViewBuilder
+    private func control(for session: ScrcpySession) -> some View {
+        switch session.status {
+        case .idle, .failed:
+            Button("Start", systemImage: "play.fill") { Task { await session.start() } }
+                .buttonStyle(RoundActionStyle(tint: .green, symbolSize: 10))
+                .help("Start")
+        case .starting:
+            ProgressView().controlSize(.small).frame(width: 26, height: 26)
+        case .running:
+            Button("Stop", systemImage: "stop.fill") { session.stop() }
+                .buttonStyle(RoundActionStyle(tint: .red, symbolSize: 9))
+                .help("Stop")
+        }
+    }
+}
+
+/// 26pt circular glass button with a small solid symbol; press feedback without moving layout.
+private struct RoundActionStyle: ButtonStyle {
+    let tint: Color
+    let symbolSize: CGFloat
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .labelStyle(.iconOnly)
+            .font(.system(size: symbolSize, weight: .bold))
+            .foregroundStyle(.white)
+            .frame(width: 26, height: 26)
+            .background(tint.opacity(configuration.isPressed ? 0.65 : 0.9), in: .circle)
+            .overlay { Circle().strokeBorder(.white.opacity(0.35), lineWidth: 0.75) }
+            .contentShape(.circle)
     }
 }
