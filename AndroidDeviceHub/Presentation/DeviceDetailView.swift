@@ -1,0 +1,82 @@
+import SwiftUI
+
+struct DeviceDetailView: View {
+    let device: AndroidDevice
+    let session: ScrcpySession
+    let zoom: Double
+
+    var body: some View {
+        switch session.status {
+        case .idle, .starting:
+            idle
+        case .running:
+            screen
+        case .failed(let message):
+            failed(message)
+        }
+    }
+
+    private var idle: some View {
+        VStack(spacing: 6) {
+            RoundedRectangle(cornerRadius: 28)
+                .fill(.linearGradient(
+                    colors: [.green.opacity(0.7), .teal.opacity(0.7)],
+                    startPoint: .top, endPoint: .bottom))
+                .overlay { RoundedRectangle(cornerRadius: 28).strokeBorder(.white.opacity(0.8), lineWidth: 3) }
+                .frame(width: 130, height: 270)
+                .padding(.bottom, 24)
+            Text(device.model).font(.title2.bold())
+            Text(subtitle).foregroundStyle(.secondary)
+            Button {
+                Task { await session.start() }
+            } label: {
+                if session.status == .starting {
+                    ProgressView().controlSize(.small).frame(width: 70)
+                } else {
+                    Text("Start").frame(width: 70)
+                }
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.large)
+            .disabled(device.state != .device || session.status == .starting)
+            .padding(.top, 14)
+        }
+    }
+
+    private var subtitle: String {
+        guard device.state == .device else { return device.state.label }
+        return device.androidVersion.map { "Android \($0)" } ?? "Android"
+    }
+
+    private var screen: some View {
+        GeometryReader { proxy in
+            let size = fittedSize(in: proxy.size)
+            ScrollView([.horizontal, .vertical]) {
+                VideoDisplayView(layer: session.displayLayer)
+                    .frame(width: size.width, height: size.height)
+                    .frame(
+                        minWidth: proxy.size.width, minHeight: proxy.size.height)
+            }
+            .scrollDisabled(zoom <= 1)
+        }
+        .padding(12)
+    }
+
+    private func fittedSize(in available: CGSize) -> CGSize {
+        let video = session.videoSize
+        guard video.width > 0, video.height > 0 else { return available }
+        let scale = min(available.width / video.width, available.height / video.height)
+        return CGSize(
+            width: video.width * scale * zoom, height: video.height * scale * zoom)
+    }
+
+    private func failed(_ message: String) -> some View {
+        ContentUnavailableView {
+            Label("Could not start \(device.model)", systemImage: "exclamationmark.triangle")
+        } description: {
+            Text(message)
+        } actions: {
+            Button("Retry") { Task { await session.start() } }
+        }
+    }
+}
