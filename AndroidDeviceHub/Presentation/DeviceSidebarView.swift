@@ -66,13 +66,23 @@ private struct DeviceRow: View {
                     .foregroundStyle(.secondary)
             }
             Spacer(minLength: 8)
-            if session?.status == .running {
-                Image(systemName: "dot.radiowaves.left.and.right")
-                    .foregroundStyle(.green)
-                    .accessibilityLabel("Streaming")
-            }
             if let version = device.androidVersion {
                 Text(version).foregroundStyle(.secondary)
+            }
+            if let session, device.state == .device {
+                switch session.status {
+                case .idle, .failed:
+                    Button("Start", systemImage: "play.fill") { Task { await session.start() } }
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.borderless)
+                case .starting:
+                    ProgressView().controlSize(.small)
+                case .running:
+                    Button("Stop", systemImage: "stop.fill") { session.stop() }
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.borderless)
+                        .foregroundStyle(.green)
+                }
             }
         }
         .opacity(device.state == .device ? 1 : 0.5)
