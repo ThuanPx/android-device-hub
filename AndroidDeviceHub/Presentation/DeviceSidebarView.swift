@@ -8,7 +8,12 @@ struct DeviceSidebarView: View {
         List(selection: $viewModel.selection) {
             Section("Available") {
                 ForEach(viewModel.filteredDevices) { device in
-                    DeviceRow(device: device, session: viewModel.existingSession(for: device))
+                    DeviceRow(
+                        device: device, session: viewModel.existingSession(for: device),
+                        onStart: { session in
+                            viewModel.selection = device.id
+                            Task { await session.start() }
+                        })
                         .tag(device.id)
                         .contextMenu {
                             if device.id.contains(":") || device.id.contains("_adb-tls") {
@@ -52,6 +57,7 @@ struct DeviceSidebarView: View {
 private struct DeviceRow: View {
     let device: AndroidDevice
     let session: ScrcpySession?
+    let onStart: (ScrcpySession) -> Void
 
     private var isRunning: Bool { session?.status == .running }
 
@@ -101,7 +107,7 @@ private struct DeviceRow: View {
     private func control(for session: ScrcpySession) -> some View {
         switch session.status {
         case .idle, .failed:
-            Button("Start", systemImage: "play.fill") { Task { await session.start() } }
+            Button("Start", systemImage: "play.fill") { onStart(session) }
                 .buttonStyle(RoundActionStyle(tint: .green, symbolSize: 10))
                 .help("Start")
         case .starting:
