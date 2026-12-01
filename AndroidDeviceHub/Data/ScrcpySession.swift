@@ -34,6 +34,8 @@ final class SocketReader: @unchecked Sendable {
         guard fd >= 0 else { return nil }
         var on: Int32 = 1
         setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
+        // Small control messages must not wait for Nagle's algorithm.
+        setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, socklen_t(MemoryLayout<Int32>.size))
         var address = sockaddr_in()
         address.sin_family = sa_family_t(AF_INET)
         address.sin_port = port.bigEndian
@@ -122,8 +124,9 @@ private final class StreamControl: @unchecked Sendable {
     }
 }
 
-private struct UncheckedSample: @unchecked Sendable {
-    let buffer: CMSampleBuffer
+/// `AVSampleBufferVideoRenderer.enqueue` is thread-safe, so frames skip the main thread.
+private struct RendererBox: @unchecked Sendable {
+    let renderer: AVSampleBufferVideoRenderer
 }
 
 enum ScrcpyError: LocalizedError {
@@ -164,12 +167,8 @@ final class ScrcpySession {
     @ObservationIgnored private let serverPath: String
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var serverProcess: Process?
-    /// Whether mouse and keyboard input reaches the phone.
-    var controlEnabled = true
     @ObservationIgnored let sender = ControlSender()
     @ObservationIgnored private var control: StreamControl?
-    /// After a dropped frame, later P-frames would decode wrongly until the next key frame.
-    @ObservationIgnored private var waitingForKey = true
     @ObservationIgnored private var forwardPort: UInt16?
     @ObservationIgnored private var log = LogBuffer()
 
@@ -188,7 +187,6 @@ final class ScrcpySession {
         let generation = generation
         status = .starting
         videoSize = .zero
-        waitingForKey = true
         log = LogBuffer()
         do {
             let scid = String(format: "%08x", UInt32.random(in: 0...0x7FFF_FFFF))
@@ -226,20 +224,15 @@ final class ScrcpySession {
             let control = StreamControl()
             self.control = control
             let sender = sender
+            let renderer = RendererBox(renderer: displayLayer.sampleBufferRenderer)
             Thread.detachNewThread { [weak self] in
                 Self.stream(
                     port: port, control: control, sender: sender, log: log,
+                    renderer: renderer,
                     onSize: { width, height in
                         DispatchQueue.main.async {
                             MainActor.assumeIsolated {
                                 self?.setSize(width: width, height: height, generation: generation)
-                            }
-                        }
-                    },
-                    onSample: { sample, isKey in
-                        DispatchQueue.main.async {
-                            MainActor.assumeIsolated {
-                                self?.enqueue(sample, isKey: isKey, generation: generation)
                             }
                         }
                     },
@@ -260,7 +253,7 @@ final class ScrcpySession {
     // MARK: - Input
 
     /// True when the phone accepts input from this app right now.
-    var canControl: Bool { controlEnabled && status == .running && sender.isConnected }
+    var canControl: Bool { status == .running && sender.isConnected }
 
     /// `point` is normalized (0...1) inside the displayed video, origin top-left.
     func sendTouch(_ action: TouchAction, at point: CGPoint) {
@@ -306,8 +299,8 @@ final class ScrcpySession {
 
     private nonisolated static func stream(
         port: UInt16, control: StreamControl, sender: ControlSender, log: LogBuffer,
+        renderer: RendererBox,
         onSize: @escaping @Sendable (UInt32, UInt32) -> Void,
-        onSample: @escaping @Sendable (UncheckedSample, Bool) -> Void,
         onFinish: @escaping @Sendable (ScrcpyError) -> Void
     ) {
         var connected: SocketReader?
@@ -372,7 +365,11 @@ final class ScrcpySession {
                 packetizer.setConfig(annexB: payload)
             } else if let sample = packetizer.makeSampleBuffer(
                 annexB: payload, pts: pts, isKey: isKey) {
-                onSample(UncheckedSample(buffer: sample), isKey)
+                guard !control.isCancelled else { break }
+                // Never drop P-frames: a gap would corrupt the picture until the next key
+                // frame, and scrcpy's default key-frame interval is 10 s.
+                if renderer.renderer.status == .failed { renderer.renderer.flush() }
+                renderer.renderer.enqueue(sample)
             }
         }
         if !control.isCancelled { onFinish(.streamEnded(log.text)) }
@@ -389,22 +386,6 @@ final class ScrcpySession {
         guard generation == self.generation else { return }
         videoSize = CGSize(width: Int(width), height: Int(height))
         status = .running
-    }
-
-    fileprivate func enqueue(_ sample: UncheckedSample, isKey: Bool, generation: Int) {
-        guard generation == self.generation else { return }
-        let renderer = displayLayer.sampleBufferRenderer
-        if isKey {
-            waitingForKey = false
-        } else if waitingForKey {
-            return
-        }
-        if renderer.status == .failed { renderer.flush() }
-        guard renderer.isReadyForMoreMediaData || isKey else {
-            waitingForKey = true
-            return
-        }
-        renderer.enqueue(sample.buffer)
     }
 
     fileprivate func finish(generation: Int, error: ScrcpyError) {
