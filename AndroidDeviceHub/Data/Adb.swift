@@ -11,29 +11,69 @@ enum AdbError: LocalizedError {
     }
 }
 
+private final class ProcessBox: @unchecked Sendable {
+    let process: Process
+    init(_ process: Process) { self.process = process }
+}
+
+private final class OutputBox: @unchecked Sendable {
+    var out = Data()
+    var err = Data()
+}
+
 struct Adb: Sendable {
     let path: String
 
-    /// Runs adb to completion and returns stdout.
+    /// Runs adb to completion and returns stdout. Cancelling the task terminates adb.
     func run(_ args: [String]) async throws -> Data {
         let process = process(args)
-        let out = process.standardOutput as! Pipe
-        let err = process.standardError as! Pipe
-        async let stdout = Self.readAll(out.fileHandleForReading)
-        async let stderr = Self.readAll(err.fileHandleForReading)
+        let out = (process.standardOutput as! Pipe).fileHandleForReading
+        let err = (process.standardError as! Pipe).fileHandleForReading
         try process.run()
-        let (outData, errData) = await (stdout, stderr)
-        await Self.waitUntilExit(process)
+        let box = ProcessBox(process)
+        let result: (Data, Data) = await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                // Blocking reads stay on GCD threads, off the Swift concurrency pool.
+                DispatchQueue.global().async {
+                    let output = OutputBox()
+                    let group = DispatchGroup()
+                    group.enter()
+                    DispatchQueue.global().async {
+                        output.out = out.readDataToEndOfFile()
+                        group.leave()
+                    }
+                    group.enter()
+                    DispatchQueue.global().async {
+                        output.err = err.readDataToEndOfFile()
+                        group.leave()
+                    }
+                    group.wait()
+                    box.process.waitUntilExit()
+                    continuation.resume(returning: (output.out, output.err))
+                }
+            }
+        } onCancel: {
+            box.process.terminate()
+        }
         guard process.terminationStatus == 0 else {
             throw AdbError.failed(
                 code: process.terminationStatus,
-                stderr: String(decoding: errData, as: UTF8.self))
+                stderr: String(decoding: result.1, as: UTF8.self))
         }
-        return outData
+        return result.0
     }
 
     func runText(_ args: [String]) async throws -> String {
         String(decoding: try await run(args), as: UTF8.self)
+    }
+
+    /// Blocking variant for app shutdown, where async work would not get to run.
+    func runBlocking(_ args: [String]) {
+        let process = process(args)
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        guard (try? process.run()) != nil else { return }
+        process.waitUntilExit()
     }
 
     /// Unstarted process with stdout/stderr pipes attached, for streaming.
@@ -45,13 +85,5 @@ struct Adb: Sendable {
         process.standardError = Pipe()
         process.standardInput = FileHandle.nullDevice
         return process
-    }
-
-    private static func readAll(_ handle: FileHandle) async -> Data {
-        await Task.detached { handle.readDataToEndOfFile() }.value
-    }
-
-    private static func waitUntilExit(_ process: Process) async {
-        await Task.detached { process.waitUntilExit() }.value
     }
 }

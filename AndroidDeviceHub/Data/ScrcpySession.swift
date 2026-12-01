@@ -61,10 +61,45 @@ private final class SocketReader: @unchecked Sendable {
         return buffer
     }
 
+    /// Receive timeout in seconds; 0 disables it.
+    func setReceiveTimeout(_ seconds: Int) {
+        var value = timeval(tv_sec: seconds, tv_usec: 0)
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &value, socklen_t(MemoryLayout<timeval>.size))
+    }
+
     /// Unblocks a pending `readExactly`.
     func shutdown() { Darwin.shutdown(fd, SHUT_RDWR) }
 
     func close() { Darwin.close(fd) }
+}
+
+/// Lets the main actor cancel the reader thread and unblock whichever socket it waits on.
+private final class StreamControl: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cancelled = false
+    private var socket: SocketReader?
+
+    var isCancelled: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return cancelled
+    }
+
+    /// Returns false when already cancelled (the socket is shut down).
+    func setSocket(_ socket: SocketReader) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        self.socket = socket
+        if cancelled { socket.shutdown() }
+        return !cancelled
+    }
+
+    func cancel() {
+        lock.lock()
+        cancelled = true
+        socket?.shutdown()
+        lock.unlock()
+    }
 }
 
 private struct UncheckedSample: @unchecked Sendable {
@@ -107,7 +142,7 @@ final class ScrcpySession {
     @ObservationIgnored private let serverPath: String
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var serverProcess: Process?
-    @ObservationIgnored private var connection: SocketReader?
+    @ObservationIgnored private var control: StreamControl?
     @ObservationIgnored private var forwardPort: UInt16?
     @ObservationIgnored private var log = LogBuffer()
 
@@ -158,8 +193,32 @@ final class ScrcpySession {
             try server.run()
             serverProcess = server
 
-            Task.detached { [weak self] in
-                await self?.stream(port: port, generation: generation, log: log)
+            let control = StreamControl()
+            self.control = control
+            Thread.detachNewThread { [weak self] in
+                Self.stream(
+                    port: port, control: control, log: log,
+                    onSize: { width, height in
+                        DispatchQueue.main.async {
+                            MainActor.assumeIsolated {
+                                self?.setSize(width: width, height: height, generation: generation)
+                            }
+                        }
+                    },
+                    onSample: { sample, isKey in
+                        DispatchQueue.main.async {
+                            MainActor.assumeIsolated {
+                                self?.enqueue(sample, isKey: isKey, generation: generation)
+                            }
+                        }
+                    },
+                    onFinish: { error in
+                        DispatchQueue.main.async {
+                            MainActor.assumeIsolated {
+                                self?.finish(generation: generation, error: error)
+                            }
+                        }
+                    })
             }
         } catch {
             guard generation == self.generation else { return }
@@ -167,50 +226,60 @@ final class ScrcpySession {
         }
     }
 
-    func stop() {
+    /// `synchronously` is for app termination, where detached cleanup would never run.
+    func stop(synchronously: Bool = false) {
         generation += 1
-        teardown()
+        teardown(synchronously: synchronously)
         status = .idle
         videoSize = .zero
     }
 
-    // MARK: - Streaming (off the main actor)
+    // MARK: - Streaming (dedicated thread)
 
-    private nonisolated func stream(port: UInt16, generation: Int, log: LogBuffer) async {
-        var socket: SocketReader?
-        for _ in 0..<80 {
+    private nonisolated static func stream(
+        port: UInt16, control: StreamControl, log: LogBuffer,
+        onSize: @escaping @Sendable (UInt32, UInt32) -> Void,
+        onSample: @escaping @Sendable (UncheckedSample, Bool) -> Void,
+        onFinish: @escaping @Sendable (ScrcpyError) -> Void
+    ) {
+        var connected: SocketReader?
+        for _ in 0..<80 where !control.isCancelled {
             if let candidate = SocketReader.connect(port: port) {
+                guard control.setSocket(candidate) else {
+                    candidate.close()
+                    return
+                }
+                candidate.setReceiveTimeout(10)
                 if candidate.readExactly(1) != nil {
-                    socket = candidate
+                    connected = candidate
                     break
                 }
                 candidate.close()
             }
-            try? await Task.sleep(for: .milliseconds(100))
+            Thread.sleep(forTimeInterval: 0.1)
         }
-        guard let socket else {
-            await finish(generation: generation, error: .connectTimeout(log.text))
-            return
-        }
-        guard await attach(socket: socket, generation: generation) else {
-            socket.close()
+        guard let socket = connected else {
+            if !control.isCancelled { onFinish(.connectTimeout(log.text)) }
             return
         }
         defer { socket.close() }
 
         // 64-byte device name, then 4-byte codec id (scrcpy 4.1 has no size in the codec meta).
         guard socket.readExactly(64) != nil, socket.readExactly(4) != nil else {
-            await finish(generation: generation, error: .streamEnded(log.text))
+            if !control.isCancelled { onFinish(.streamEnded(log.text)) }
             return
         }
 
         var packetizer = H264Packetizer()
+        var sawSession = false
         while let header = socket.readExactly(12) {
             if header[0] & 0x80 != 0 {
                 // Session packet: new video size (sent at start and on rotation).
-                let width = Self.be32(header, 4)
-                let height = Self.be32(header, 8)
-                await setSize(width: width, height: height, generation: generation)
+                onSize(Self.be32(header, 4), Self.be32(header, 8))
+                if !sawSession {
+                    sawSession = true
+                    socket.setReceiveTimeout(0)  // a static screen sends nothing for a long time
+                }
                 continue
             }
             let isConfig = header[0] & 0x40 != 0
@@ -223,10 +292,10 @@ final class ScrcpySession {
                 packetizer.setConfig(annexB: payload)
             } else if let sample = packetizer.makeSampleBuffer(
                 annexB: payload, pts: pts, isKey: isKey) {
-                await enqueue(UncheckedSample(buffer: sample), isKey: isKey, generation: generation)
+                onSample(UncheckedSample(buffer: sample), isKey)
             }
         }
-        await finish(generation: generation, error: .streamEnded(log.text))
+        if !control.isCancelled { onFinish(.streamEnded(log.text)) }
     }
 
     private nonisolated static func be32(_ bytes: [UInt8], _ offset: Int) -> UInt32 {
@@ -236,19 +305,13 @@ final class ScrcpySession {
 
     // MARK: - Main-actor callbacks
 
-    private func attach(socket: SocketReader, generation: Int) -> Bool {
-        guard generation == self.generation else { return false }
-        self.connection = socket
-        return true
-    }
-
-    private func setSize(width: UInt32, height: UInt32, generation: Int) {
+    fileprivate func setSize(width: UInt32, height: UInt32, generation: Int) {
         guard generation == self.generation else { return }
         videoSize = CGSize(width: Int(width), height: Int(height))
         status = .running
     }
 
-    private func enqueue(_ sample: UncheckedSample, isKey: Bool, generation: Int) {
+    fileprivate func enqueue(_ sample: UncheckedSample, isKey: Bool, generation: Int) {
         guard generation == self.generation else { return }
         let renderer = displayLayer.sampleBufferRenderer
         if renderer.status == .failed { renderer.flush() }
@@ -256,7 +319,7 @@ final class ScrcpySession {
         renderer.enqueue(sample.buffer)
     }
 
-    private func finish(generation: Int, error: ScrcpyError) {
+    fileprivate func finish(generation: Int, error: ScrcpyError) {
         guard generation == self.generation else { return }
         fail(error.localizedDescription)
     }
@@ -266,12 +329,18 @@ final class ScrcpySession {
         status = .failed(message)
     }
 
-    private func teardown() {
+    private func teardown(synchronously: Bool = false) {
         serverProcess?.terminate()
         serverProcess = nil
-        connection?.shutdown()
-        connection = nil
-        if let port = forwardPort { removeForward(port: port) }
+        control?.cancel()
+        control = nil
+        if let port = forwardPort {
+            if synchronously {
+                adb.runBlocking(["-s", serial, "forward", "--remove", "tcp:\(port)"])
+            } else {
+                removeForward(port: port)
+            }
+        }
         forwardPort = nil
         displayLayer.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil)
     }

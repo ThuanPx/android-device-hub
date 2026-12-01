@@ -29,6 +29,7 @@ final class DeviceMonitor {
         task = Task { [weak self] in
             while !Task.isCancelled {
                 _ = try? await adb.run(["start-server"])
+                if Task.isCancelled { break }
                 await self?.track(adb: adb)
                 try? await Task.sleep(for: .seconds(2))
             }
@@ -46,16 +47,20 @@ final class DeviceMonitor {
         let process = adb.process(["track-devices", "-l"])
         let pipe = process.standardOutput as! Pipe
         do { try process.run() } catch { return }
+        if Task.isCancelled {
+            process.terminate()
+            return
+        }
         tracker = process
         let handle = pipe.fileHandleForReading
         let stream = AsyncStream<String> { continuation in
-            let reader = Task.detached {
+            // Blocking reads run on a GCD thread, off the Swift concurrency pool.
+            DispatchQueue.global().async {
                 while let snapshot = Self.readSnapshot(from: handle) {
                     continuation.yield(snapshot)
                 }
                 continuation.finish()
             }
-            continuation.onTermination = { _ in reader.cancel() }
         }
         for await snapshot in stream {
             if Task.isCancelled { break }

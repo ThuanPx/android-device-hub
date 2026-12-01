@@ -67,7 +67,12 @@ final class DeviceHubViewModel {
     /// Picks up new adb / server paths from Settings.
     func settingsChanged() {
         monitor.updateAdb(Adb(path: AppSettings.adbPath))
-        for (id, session) in sessions where session.status == .idle { sessions[id] = nil }
+        for (id, session) in sessions {
+            switch session.status {
+            case .idle, .failed: sessions[id] = nil
+            case .starting, .running: break
+            }
+        }
     }
 
     func sendKey(_ key: AndroidKey, to device: AndroidDevice) async {
@@ -102,6 +107,6 @@ final class DeviceHubViewModel {
 
     func stopAll() {
         monitor.stop()
-        for session in sessions.values { session.stop() }
+        for session in sessions.values { session.stop(synchronously: true) }
     }
 }

@@ -55,6 +55,15 @@ struct DeviceHubView: View {
         return session.status == .running ? session : nil
     }
 
+    private var activeSession: ScrcpySession? {
+        guard let device = viewModel.selectedDevice else { return nil }
+        let session = viewModel.session(for: device)
+        switch session.status {
+        case .starting, .running: return session
+        case .idle, .failed: return nil
+        }
+    }
+
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
         ToolbarItemGroup {
@@ -84,8 +93,8 @@ struct DeviceHubView: View {
             .disabled(runningSession == nil)
         }
         ToolbarItem {
-            Button("Stop", systemImage: "stop.fill") { runningSession?.stop() }
-                .disabled(runningSession == nil)
+            Button("Stop", systemImage: "stop.fill") { activeSession?.stop() }
+                .disabled(activeSession == nil)
         }
     }
 
