@@ -112,6 +112,7 @@ struct DeviceHubView: View {
             }
             .disabled(runningSession == nil)
         }
+        ToolbarSpacer(.fixed)
         ToolbarItemGroup {
             Group {
                 Button(
@@ -139,6 +140,7 @@ struct DeviceHubView: View {
             }
             .disabled(runningSession == nil)
         }
+        ToolbarSpacer(.fixed)
         ToolbarItem {
             Menu("Device", systemImage: "ellipsis.circle") {
                 Button("Power", systemImage: "power") { runningSession?.sendKey(26) }
@@ -201,7 +203,7 @@ private struct InstallBanner: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .background(.regularMaterial, in: .capsule)
+        .glassEffect(.regular, in: .capsule)
         .frame(maxWidth: 560)
     }
 }

@@ -27,8 +27,8 @@ struct DeviceSidebarView: View {
         .searchable(text: $viewModel.searchText, placement: .sidebar)
         .safeAreaInset(edge: .bottom) {
             Button("Connect over Wi-Fi…", systemImage: "wifi") { showWifiSheet = true }
-                .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
+                .buttonStyle(.glass)
+                .controlSize(.regular)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(12)
         }
@@ -57,8 +57,11 @@ private struct DeviceRow: View {
         HStack(spacing: 10) {
             Image(systemName: "smartphone")
                 .font(.title3)
-                .frame(width: 32, height: 32)
-                .background(.quaternary, in: .circle)
+                .frame(width: 34, height: 34)
+                .glassEffect(
+                    .regular.tint(session?.status == .running ? .green.opacity(0.45) : nil),
+                    in: .circle)
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(device.model).font(.headline)
                 Text(device.state == .device ? device.id : device.state.label)

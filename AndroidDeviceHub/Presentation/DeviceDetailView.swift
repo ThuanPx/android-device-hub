@@ -18,29 +18,27 @@ struct DeviceDetailView: View {
 
     private var idle: some View {
         VStack(spacing: 6) {
-            RoundedRectangle(cornerRadius: 28)
-                .fill(.linearGradient(
-                    colors: [.green.opacity(0.7), .teal.opacity(0.7)],
-                    startPoint: .top, endPoint: .bottom))
-                .overlay { RoundedRectangle(cornerRadius: 28).strokeBorder(.white.opacity(0.8), lineWidth: 3) }
-                .frame(width: 130, height: 270)
-                .padding(.bottom, 24)
+            GlassPhone(isBusy: session.status == .starting)
+                .padding(.bottom, 22)
             Text(device.model).font(.title2.bold())
             Text(subtitle).foregroundStyle(.secondary)
             Button {
                 Task { await session.start() }
             } label: {
                 if session.status == .starting {
-                    ProgressView().controlSize(.small).frame(width: 70)
+                    ProgressView().controlSize(.small).frame(width: 84)
                 } else {
-                    Text("Start").frame(width: 70)
+                    Label("Start", systemImage: "play.fill").frame(width: 84)
                 }
             }
-            .buttonStyle(.bordered)
+            .buttonStyle(.glassProminent)
             .controlSize(.large)
+            .tint(.green)
             .disabled(device.state != .device || session.status == .starting)
-            .padding(.top, 14)
+            .padding(.top, 16)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background { AmbientBackground() }
     }
 
     private var subtitle: String {
@@ -63,19 +61,27 @@ struct DeviceDetailView: View {
                     onCopy: { session.copyToMac(cut: $0) },
                     onPaste: { session.pasteFromMac() })
                     .frame(width: size.width, height: size.height)
+                    .clipShape(.rect(cornerRadius: 22, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 22, style: .continuous)
+                            .strokeBorder(.white.opacity(0.18), lineWidth: 1)
+                            .allowsHitTesting(false)
+                    }
+                    .shadow(color: .black.opacity(0.35), radius: 24, y: 10)
                     .frame(
                         minWidth: proxy.size.width, minHeight: proxy.size.height)
             }
             .scrollDisabled(zoom <= 1)
         }
-        .padding(12)
+        .padding(16)
+        .background { AmbientBackground() }
         .overlay(alignment: .bottom) {
             if !session.markedText.isEmpty {
                 Text(session.markedText)
                     .font(.title3)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .background(.regularMaterial, in: .capsule)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .glassEffect(.regular, in: .capsule)
                     .padding(.bottom, 24)
                     .allowsHitTesting(false)
             }
@@ -98,5 +104,44 @@ struct DeviceDetailView: View {
         } actions: {
             Button("Retry") { Task { await session.start() } }
         }
+    }
+}
+
+/// Soft colored light behind the glass, so the material has something to refract.
+struct AmbientBackground: View {
+    var body: some View {
+        ZStack {
+            Color(nsColor: .windowBackgroundColor)
+            Circle().fill(.green.opacity(0.22)).frame(width: 420).blur(radius: 90)
+                .offset(x: -170, y: -150)
+            Circle().fill(.teal.opacity(0.22)).frame(width: 380).blur(radius: 90)
+                .offset(x: 190, y: 170)
+            Circle().fill(.blue.opacity(0.14)).frame(width: 300).blur(radius: 80)
+                .offset(x: 200, y: -180)
+        }
+        .ignoresSafeArea()
+    }
+}
+
+/// Phone drawn with the system glass material, in place of the old flat gradient.
+private struct GlassPhone: View {
+    let isBusy: Bool
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 34, style: .continuous)
+                .fill(.linearGradient(
+                    colors: [.green.opacity(0.55), .teal.opacity(0.45)],
+                    startPoint: .topLeading, endPoint: .bottomTrailing))
+                .padding(8)
+            Image(systemName: "smartphone")
+                .font(.system(size: 54, weight: .thin))
+                .foregroundStyle(.white.opacity(0.9))
+                .symbolEffect(.pulse, isActive: isBusy)
+                .accessibilityHidden(true)
+        }
+        .frame(width: 140, height: 280)
+        .glassEffect(.regular.tint(.green.opacity(0.18)), in: .rect(cornerRadius: 40, style: .continuous))
+        .shadow(color: .green.opacity(0.25), radius: 30, y: 14)
     }
 }
