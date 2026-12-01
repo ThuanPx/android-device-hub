@@ -29,6 +29,9 @@ struct Adb: Sendable {
         let process = process(args)
         let out = (process.standardOutput as! Pipe).fileHandleForReading
         let err = (process.standardError as! Pipe).fileHandleForReading
+        // `waitUntilExit` can hang on a GCD thread; the termination handler cannot.
+        let exited = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in exited.signal() }
         try process.run()
         let box = ProcessBox(process)
         let result: (Data, Data) = await withTaskCancellationHandler {
@@ -48,7 +51,7 @@ struct Adb: Sendable {
                         group.leave()
                     }
                     group.wait()
-                    box.process.waitUntilExit()
+                    exited.wait()
                     continuation.resume(returning: (output.out, output.err))
                 }
             }
@@ -72,8 +75,10 @@ struct Adb: Sendable {
         let process = process(args)
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
+        let exited = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in exited.signal() }
         guard (try? process.run()) != nil else { return }
-        process.waitUntilExit()
+        exited.wait()
     }
 
     /// Unstarted process with stdout/stderr pipes attached, for streaming.
