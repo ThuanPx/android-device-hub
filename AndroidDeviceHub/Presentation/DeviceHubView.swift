@@ -8,7 +8,6 @@ struct DeviceHubView: View {
     @AppStorage(AppSettings.maxSizeKey) private var maxSize = 0
     @AppStorage(AppSettings.bitRateKey) private var bitRate = 8
     @AppStorage(AppSettings.maxFPSKey) private var maxFPS = 0
-    @AppStorage(AppSettings.audioKey) private var audio = false
 
     var body: some View {
         NavigationSplitView {
@@ -23,7 +22,11 @@ struct DeviceHubView: View {
         .frame(minWidth: 760, minHeight: 520)
         .task { viewModel.start() }
         .onChange(of: viewModel.devices) { viewModel.reconcileSessions() }
-        .onChange(of: settingsSignature) { viewModel.settingsChanged() }
+        .onChange(of: adbPath) { viewModel.settingsChanged() }
+        .onChange(of: serverPath) { viewModel.settingsChanged() }
+        .onChange(of: maxSize) { viewModel.settingsChanged() }
+        .onChange(of: bitRate) { viewModel.settingsChanged() }
+        .onChange(of: maxFPS) { viewModel.settingsChanged() }
         .alert(
             "Wi-Fi",
             isPresented: Binding(
@@ -44,11 +47,6 @@ struct DeviceHubView: View {
         } message: {
             Text(viewModel.errorMessage ?? "")
         }
-    }
-
-    /// Any change here makes idle sessions pick up the new adb path or stream options.
-    private var settingsSignature: String {
-        "\(adbPath)|\(serverPath)|\(maxSize)|\(bitRate)|\(maxFPS)|\(audio)"
     }
 
     private var subtitle: String {

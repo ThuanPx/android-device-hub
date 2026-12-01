@@ -93,7 +93,6 @@ private final class StreamControl: @unchecked Sendable {
     private var cancelled = false
     private var socket: SocketReader?
     private var controlSocket: SocketReader?
-    private var audioSocket: SocketReader?
 
     var isCancelled: Bool {
         lock.lock()
@@ -110,13 +109,6 @@ private final class StreamControl: @unchecked Sendable {
         return !cancelled
     }
 
-    func setAudioSocket(_ socket: SocketReader) {
-        lock.lock()
-        audioSocket = socket
-        if cancelled { socket.shutdown() }
-        lock.unlock()
-    }
-
     func setControlSocket(_ socket: SocketReader) {
         lock.lock()
         controlSocket = socket
@@ -129,7 +121,6 @@ private final class StreamControl: @unchecked Sendable {
         cancelled = true
         socket?.shutdown()
         controlSocket?.shutdown()
-        audioSocket?.shutdown()
         lock.unlock()
     }
 }
@@ -144,8 +135,6 @@ struct StreamOptions: Equatable, Sendable {
     var maxSize = 0
     var bitRateMbps = 8
     var maxFPS = 0
-    /// Forward the phone's audio (Android 11+) to the Mac; off by default.
-    var audio = false
 }
 
 enum ScrcpyError: LocalizedError {
@@ -189,7 +178,6 @@ final class ScrcpySession {
     @ObservationIgnored let displayLayer = AVSampleBufferDisplayLayer()
     @ObservationIgnored private let recorderHolder = RecorderHolder()
     @ObservationIgnored private var recorder: Recorder?
-    @ObservationIgnored private var audioPlayer: AudioPlayer?
     @ObservationIgnored private var clipboardSequence: UInt64 = 0
     @ObservationIgnored private var pinch: (center: CGPoint, base: Double, last: (CGPoint, CGPoint))?
     /// Device settings as found before the app changed them, restored on stop.
@@ -242,10 +230,9 @@ final class ScrcpySession {
                 "-s", serial, "shell",
                 "CLASSPATH=\(Self.remoteJar)", "app_process", "/", "com.genymobile.scrcpy.Server",
                 Self.serverVersion, "scid=\(scid)", "tunnel_forward=true", "video=true",
-                "audio=\(options.audio)", "control=true", "video_codec=h264", "send_frame_meta=true",
+                "audio=false", "control=true", "video_codec=h264", "send_frame_meta=true",
                 "cleanup=false",
             ]
-            if options.audio { serverArgs.append("audio_codec=raw") }
             if options.maxSize > 0 { serverArgs.append("max_size=\(options.maxSize)") }
             if options.bitRateMbps > 0 {
                 serverArgs.append("video_bit_rate=\(options.bitRateMbps * 1_000_000)")
@@ -268,12 +255,10 @@ final class ScrcpySession {
             let sender = sender
             let renderer = RendererBox(renderer: displayLayer.sampleBufferRenderer)
             let recorderHolder = recorderHolder
-            let audio = options.audio ? AudioPlayer() : nil
-            audioPlayer = audio
             Thread.detachNewThread { [weak self] in
                 Self.stream(
                     port: port, control: control, sender: sender, log: log,
-                    renderer: renderer, recorder: recorderHolder, audio: audio,
+                    renderer: renderer, recorder: recorderHolder,
                     onClipboard: { text in
                         DispatchQueue.main.async {
                             NSPasteboard.general.clearContents()
@@ -507,7 +492,7 @@ final class ScrcpySession {
 
     private nonisolated static func stream(
         port: UInt16, control: StreamControl, sender: ControlSender, log: LogBuffer,
-        renderer: RendererBox, recorder: RecorderHolder, audio: AudioPlayer?,
+        renderer: RendererBox, recorder: RecorderHolder,
         onClipboard: @escaping @Sendable (String) -> Void,
         onSize: @escaping @Sendable (UInt32, UInt32) -> Void,
         onFinish: @escaping @Sendable (ScrcpyError) -> Void
@@ -534,16 +519,7 @@ final class ScrcpySession {
         }
         defer { socket.close() }
 
-        // Audio socket comes right after video (the server accepts video, audio, then control).
-        if let audio, let audioSocket = SocketReader.connect(port: port) {
-            control.setAudioSocket(audioSocket)
-            Thread.detachNewThread {
-                Self.readAudio(from: audioSocket, into: audio)
-                audioSocket.close()
-            }
-        }
-
-        // Control connection: control (the server accepts video first, then control).
+        // Second connection: control (the server accepts video first, then control).
         if let controlSocket = SocketReader.connect(port: port) {
             control.setControlSocket(controlSocket)
             sender.attach(controlSocket)
@@ -591,16 +567,6 @@ final class ScrcpySession {
             }
         }
         if !control.isCancelled { onFinish(.streamEnded(log.text)) }
-    }
-
-    /// Audio packets: u32 codec id, then 12-byte headers (flags + pts, size) and PCM payloads.
-    private nonisolated static func readAudio(from socket: SocketReader, into player: AudioPlayer) {
-        // Codec id 0 = audio disabled, 1 = capture error (e.g. Android older than 11).
-        guard let id = socket.readExactly(4), be32(id, 0) == AudioPlayer.rawCodecID else { return }
-        while let header = socket.readExactly(12) {
-            guard let payload = socket.readExactly(Int(be32(header, 8))) else { return }
-            if header[0] & 0x40 == 0 { player.play(payload) }
-        }
     }
 
     /// Reads device -> client messages; the device clipboard is forwarded, the rest is discarded.
@@ -657,8 +623,6 @@ final class ScrcpySession {
         serverProcess = nil
         control?.cancel()
         control = nil
-        audioPlayer?.stop()
-        audioPlayer = nil
         if let port = forwardPort {
             if synchronously {
                 adb.runBlocking(["-s", serial, "forward", "--remove", "tcp:\(port)"])

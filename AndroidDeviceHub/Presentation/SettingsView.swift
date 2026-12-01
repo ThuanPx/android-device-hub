@@ -6,7 +6,6 @@ enum AppSettings {
     static let maxSizeKey = "maxSize"
     static let bitRateKey = "bitRateMbps"
     static let maxFPSKey = "maxFPS"
-    static let audioKey = "forwardAudio"
     static let defaultAdbPath = "/opt/homebrew/bin/adb"
     static let defaultServerPath = "/opt/homebrew/share/scrcpy/scrcpy-server"
 
@@ -19,8 +18,7 @@ enum AppSettings {
         return StreamOptions(
             maxSize: defaults.integer(forKey: maxSizeKey),
             bitRateMbps: defaults.object(forKey: bitRateKey) as? Int ?? 8,
-            maxFPS: defaults.integer(forKey: maxFPSKey),
-            audio: defaults.bool(forKey: audioKey))
+            maxFPS: defaults.integer(forKey: maxFPSKey))
     }
 
     static var serverPath: String {
@@ -34,18 +32,11 @@ struct SettingsView: View {
     @AppStorage(AppSettings.maxSizeKey) private var maxSize = 0
     @AppStorage(AppSettings.bitRateKey) private var bitRate = 8
     @AppStorage(AppSettings.maxFPSKey) private var maxFPS = 0
-    @AppStorage(AppSettings.audioKey) private var audio = false
 
     var body: some View {
         Form {
             TextField("adb path", text: $adbPath)
             TextField("scrcpy-server path", text: $serverPath)
-            Section("Audio") {
-                Toggle("Forward phone audio to this Mac", isOn: $audio)
-                Text("Off by default. Needs Android 11 or later. Applies on next Start.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
             Section("Video (applies on next Start; 0 = device default)") {
                 Picker("Max size", selection: $maxSize) {
                     Text("Original").tag(0)
