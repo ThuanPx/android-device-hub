@@ -7,17 +7,23 @@ struct DeviceSidebarView: View {
         List(selection: $viewModel.selection) {
             Section("Available") {
                 ForEach(viewModel.filteredDevices) { device in
-                    DeviceRow(device: device)
+                    DeviceRow(device: device, session: viewModel.existingSession(for: device))
                         .tag(device.id)
                 }
             }
         }
         .searchable(text: $viewModel.searchText, placement: .sidebar)
         .overlay {
-            if viewModel.devices.isEmpty {
+            if let message = viewModel.monitor.errorMessage {
+                ContentUnavailableView(
+                    "adb unavailable", systemImage: "exclamationmark.triangle",
+                    description: Text(message))
+            } else if viewModel.devices.isEmpty {
                 ContentUnavailableView(
                     "No devices", systemImage: "iphone.slash",
                     description: Text("Connect an Android phone with USB debugging on."))
+            } else if viewModel.filteredDevices.isEmpty {
+                ContentUnavailableView.search(text: viewModel.searchText)
             }
         }
     }
@@ -25,6 +31,7 @@ struct DeviceSidebarView: View {
 
 private struct DeviceRow: View {
     let device: AndroidDevice
+    let session: ScrcpySession?
 
     var body: some View {
         HStack(spacing: 10) {
@@ -39,6 +46,11 @@ private struct DeviceRow: View {
                     .foregroundStyle(.secondary)
             }
             Spacer(minLength: 8)
+            if session?.status == .running {
+                Image(systemName: "dot.radiowaves.left.and.right")
+                    .foregroundStyle(.green)
+                    .accessibilityLabel("Streaming")
+            }
             if let version = device.androidVersion {
                 Text(version).foregroundStyle(.secondary)
             }

@@ -41,7 +41,7 @@ struct DeviceHubView: View {
     private var detail: some View {
         if let device = viewModel.selectedDevice {
             DeviceDetailView(
-                device: device, session: viewModel.session(for: device), zoom: viewModel.zoom)
+                device: device, session: viewModel.session(for: device))
                 .id(device.id)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
@@ -81,13 +81,13 @@ struct DeviceHubView: View {
                     Task { await viewModel.saveScreenshot(of: device) }
                 }
                 Button("Zoom Out", systemImage: "minus.magnifyingglass") {
-                    viewModel.zoom = max(1, viewModel.zoom - 0.25)
+                    activeSession?.zoom = max(1, (activeSession?.zoom ?? 1) - 0.25)
                 }
                 Button("Fit", systemImage: "arrow.up.left.and.arrow.down.right") {
-                    viewModel.zoom = 1
+                    activeSession?.zoom = 1
                 }
                 Button("Zoom In", systemImage: "plus.magnifyingglass") {
-                    viewModel.zoom = min(3, viewModel.zoom + 0.25)
+                    activeSession?.zoom = min(3, (activeSession?.zoom ?? 1) + 0.25)
                 }
             }
             .disabled(runningSession == nil)

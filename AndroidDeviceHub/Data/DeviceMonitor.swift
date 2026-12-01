@@ -5,10 +5,13 @@ import Observation
 @Observable
 final class DeviceMonitor {
     private(set) var devices: [AndroidDevice] = []
+    /// Why adb cannot list devices (bad path, adb failed to start); nil when it works.
+    private(set) var errorMessage: String?
 
     @ObservationIgnored private var adb: Adb
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var tracker: Process?
+    @ObservationIgnored private var versionTasks: [String: Task<Void, Never>] = [:]
 
     init(adb: Adb) {
         self.adb = adb
@@ -41,12 +44,17 @@ final class DeviceMonitor {
         task = nil
         tracker?.terminate()
         tracker = nil
+        for task in versionTasks.values { task.cancel() }
+        versionTasks = [:]
     }
 
     private func track(adb: Adb) async {
         let process = adb.process(["track-devices", "-l"])
         let pipe = process.standardOutput as! Pipe
-        do { try process.run() } catch { return }
+        do { try process.run() } catch {
+            errorMessage = "Cannot run adb at \(adb.path): \(error.localizedDescription)"
+            return
+        }
         if Task.isCancelled {
             process.terminate()
             return
@@ -64,8 +72,9 @@ final class DeviceMonitor {
         }
         for await snapshot in stream {
             if Task.isCancelled { break }
+            errorMessage = nil
             apply(Self.parse(snapshot))
-            await fillVersions(adb: adb)
+            fillVersions(adb: adb)
         }
         process.terminate()
         if tracker === process { tracker = nil }
@@ -110,15 +119,39 @@ final class DeviceMonitor {
         }
     }
 
-    private func fillVersions(adb: Adb) async {
+    /// Reads each device's Android version in its own task so a stuck phone never blocks the list.
+    private func fillVersions(adb: Adb) {
         for device in devices where device.state == .device && device.androidVersion == nil {
-            let version = try? await adb.runText(
-                ["-s", device.id, "shell", "getprop", "ro.build.version.release"])
-            let trimmed = version?.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard let trimmed, !trimmed.isEmpty,
-                  let index = devices.firstIndex(where: { $0.id == device.id })
-            else { continue }
-            devices[index].androidVersion = trimmed
+            guard versionTasks[device.id] == nil else { continue }
+            let id = device.id
+            versionTasks[id] = Task { [weak self] in
+                let version = await Self.fetchVersion(adb: adb, serial: id)
+                self?.setVersion(version, for: id)
+            }
+        }
+    }
+
+    private func setVersion(_ version: String?, for id: String) {
+        versionTasks[id] = nil
+        guard let version, let index = devices.firstIndex(where: { $0.id == id }) else { return }
+        devices[index].androidVersion = version
+    }
+
+    private nonisolated static func fetchVersion(adb: Adb, serial: String) async -> String? {
+        await withTaskGroup(of: String?.self) { group in
+            group.addTask {
+                let text = try? await adb.runText(
+                    ["-s", serial, "shell", "getprop", "ro.build.version.release"])
+                let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines)
+                return trimmed?.isEmpty == false ? trimmed : nil
+            }
+            group.addTask {
+                try? await Task.sleep(for: .seconds(5))
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first
         }
     }
 }

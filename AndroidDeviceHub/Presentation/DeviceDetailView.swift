@@ -3,7 +3,7 @@ import SwiftUI
 struct DeviceDetailView: View {
     let device: AndroidDevice
     let session: ScrcpySession
-    let zoom: Double
+    private var zoom: Double { session.zoom }
 
     var body: some View {
         switch session.status {

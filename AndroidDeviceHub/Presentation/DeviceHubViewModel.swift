@@ -12,8 +12,6 @@ enum AndroidKey: Int {
 final class DeviceHubViewModel {
     var selection: AndroidDevice.ID?
     var searchText = ""
-    /// Multiplier on the fit-to-window size; 1 = fit.
-    var zoom = 1.0
     var errorMessage: String?
 
     let monitor: DeviceMonitor
@@ -57,11 +55,18 @@ final class DeviceHubViewModel {
 
     /// Stops sessions whose device is gone.
     func reconcileSessions() {
-        let present = Set(devices.filter { $0.state == .device }.map(\.id))
+        let ready = devices.filter { $0.state == .device }
+        let present = Set(ready.map(\.id))
         for (id, session) in sessions where !present.contains(id) {
             session.stop()
             sessions[id] = nil
         }
+        // Created here, not in a view body, so sidebar rows can observe every session.
+        for device in ready { _ = session(for: device) }
+    }
+
+    func existingSession(for device: AndroidDevice) -> ScrcpySession? {
+        sessions[device.id]
     }
 
     /// Picks up new adb / server paths from Settings.

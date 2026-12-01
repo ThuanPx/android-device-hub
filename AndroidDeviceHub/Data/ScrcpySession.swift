@@ -107,13 +107,13 @@ private struct UncheckedSample: @unchecked Sendable {
 }
 
 enum ScrcpyError: LocalizedError {
-    case noFreePort
+    case tunnel(String)
     case connectTimeout(String)
     case streamEnded(String)
 
     var errorDescription: String? {
         switch self {
-        case .noFreePort: "No free local port for the adb tunnel."
+        case .tunnel(let message): "Could not open the adb tunnel: \(message)"
         case .connectTimeout(let log): "scrcpy-server did not start." + (log.isEmpty ? "" : "\n\(log)")
         case .streamEnded(let log): "The stream ended." + (log.isEmpty ? "" : "\n\(log)")
         }
@@ -136,6 +136,8 @@ final class ScrcpySession {
     let serial: String
     private(set) var status: Status = .idle
     private(set) var videoSize: CGSize = .zero
+    /// Multiplier on the fit-to-window size; 1 = fit.
+    var zoom = 1.0
     @ObservationIgnored let displayLayer = AVSampleBufferDisplayLayer()
 
     @ObservationIgnored private let adb: Adb
@@ -143,6 +145,8 @@ final class ScrcpySession {
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var serverProcess: Process?
     @ObservationIgnored private var control: StreamControl?
+    /// After a dropped frame, later P-frames would decode wrongly until the next key frame.
+    @ObservationIgnored private var waitingForKey = true
     @ObservationIgnored private var forwardPort: UInt16?
     @ObservationIgnored private var log = LogBuffer()
 
@@ -161,14 +165,17 @@ final class ScrcpySession {
         let generation = generation
         status = .starting
         videoSize = .zero
+        waitingForKey = true
         log = LogBuffer()
         do {
-            let port = try Self.freePort()
             let scid = String(format: "%08x", UInt32.random(in: 0...0x7FFF_FFFF))
             _ = try await adb.run(["-s", serial, "push", serverPath, Self.remoteJar])
             guard generation == self.generation else { return }
-            _ = try await adb.run(
-                ["-s", serial, "forward", "tcp:\(port)", "localabstract:scrcpy_\(scid)"])
+            // `tcp:0` lets adb pick a free port and print it, with no bind/close race.
+            let forwarded = try await adb.runText(
+                ["-s", serial, "forward", "tcp:0", "localabstract:scrcpy_\(scid)"])
+            guard let port = UInt16(forwarded.trimmingCharacters(in: .whitespacesAndNewlines))
+            else { throw ScrcpyError.tunnel(forwarded) }
             guard generation == self.generation else {
                 removeForward(port: port)
                 return
@@ -314,8 +321,16 @@ final class ScrcpySession {
     fileprivate func enqueue(_ sample: UncheckedSample, isKey: Bool, generation: Int) {
         guard generation == self.generation else { return }
         let renderer = displayLayer.sampleBufferRenderer
+        if isKey {
+            waitingForKey = false
+        } else if waitingForKey {
+            return
+        }
         if renderer.status == .failed { renderer.flush() }
-        guard renderer.isReadyForMoreMediaData || isKey else { return }
+        guard renderer.isReadyForMoreMediaData || isKey else {
+            waitingForKey = true
+            return
+        }
         renderer.enqueue(sample.buffer)
     }
 
@@ -351,28 +366,5 @@ final class ScrcpySession {
         Task.detached {
             _ = try? await adb.run(["-s", serial, "forward", "--remove", "tcp:\(port)"])
         }
-    }
-
-    private static func freePort() throws -> UInt16 {
-        let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
-        guard fd >= 0 else { throw ScrcpyError.noFreePort }
-        defer { Darwin.close(fd) }
-        var address = sockaddr_in()
-        address.sin_family = sa_family_t(AF_INET)
-        address.sin_addr.s_addr = inet_addr("127.0.0.1")
-        let bound = withUnsafePointer(to: &address) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
-            }
-        }
-        guard bound == 0 else { throw ScrcpyError.noFreePort }
-        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
-        let named = withUnsafeMutablePointer(to: &address) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                getsockname(fd, $0, &length)
-            }
-        }
-        guard named == 0 else { throw ScrcpyError.noFreePort }
-        return UInt16(bigEndian: address.sin_port)
     }
 }
