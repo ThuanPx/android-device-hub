@@ -34,10 +34,9 @@ struct DeviceHubView: View {
 
     private var subtitle: String {
         if viewModel.isMultiScreen {
-            let streaming = viewModel.devices.filter {
-                $0.state == .device && viewModel.existingSession(for: $0)?.status == .running
-            }.count
-            return "\(streaming) streaming"
+            let shown = viewModel.multiDevices
+            let streaming = shown.filter { viewModel.existingSession(for: $0)?.status == .running }.count
+            return "\(shown.count) shown, \(streaming) streaming"
         }
         guard let device = viewModel.selectedDevice else { return "" }
         return device.androidVersion.map { "Android \($0)" } ?? ""

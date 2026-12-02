@@ -9,9 +9,7 @@ struct MultiScreenView: View {
     /// Portrait phone, height / width, used for layout until a device reports its real size.
     private static let defaultAspect: CGFloat = 19.5 / 9
 
-    private var devices: [AndroidDevice] {
-        viewModel.devices.filter { $0.state == .device }
-    }
+    private var devices: [AndroidDevice] { viewModel.multiDevices }
 
     var body: some View {
         GeometryReader { proxy in
@@ -36,8 +34,8 @@ struct MultiScreenView: View {
         .overlay {
             if devices.isEmpty {
                 ContentUnavailableView(
-                    "No devices", systemImage: "iphone.slash",
-                    description: Text("Connect an Android phone with USB debugging on."))
+                    "No devices checked", systemImage: "checkmark.square",
+                    description: Text("Tick the devices to show in the sidebar."))
             }
         }
     }

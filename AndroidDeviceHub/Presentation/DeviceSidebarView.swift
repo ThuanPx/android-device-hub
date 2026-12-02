@@ -6,10 +6,14 @@ struct DeviceSidebarView: View {
 
     var body: some View {
         List(selection: $viewModel.selection) {
-            Section("Available") {
+            Section {
                 ForEach(viewModel.filteredDevices) { device in
                     DeviceRow(
                         device: device, session: viewModel.existingSession(for: device),
+                        showsCheckbox: viewModel.isMultiScreen && device.state == .device,
+                        isChecked: Binding(
+                            get: { viewModel.multiSelection.contains(device.id) },
+                            set: { viewModel.setChecked($0, for: device) }),
                         onStart: { session in
                             viewModel.selection = device.id
                             Task { await session.start() }
@@ -27,6 +31,17 @@ struct DeviceSidebarView: View {
                             }
                         }
                 }
+            } header: {
+                HStack {
+                    Text("Available")
+                    Spacer()
+                    if viewModel.isMultiScreen {
+                        Button("All") { viewModel.checkAll(true) }
+                        Button("None") { viewModel.checkAll(false) }
+                    }
+                }
+                .buttonStyle(.borderless)
+                .font(.caption)
             }
         }
         .searchable(text: $viewModel.searchText, placement: .sidebar)
@@ -57,12 +72,20 @@ struct DeviceSidebarView: View {
 private struct DeviceRow: View {
     let device: AndroidDevice
     let session: ScrcpySession?
+    let showsCheckbox: Bool
+    @Binding var isChecked: Bool
     let onStart: (ScrcpySession) -> Void
 
     private var isRunning: Bool { session?.status == .running }
 
     var body: some View {
         HStack(spacing: 10) {
+            if showsCheckbox {
+                Toggle(device.model, isOn: $isChecked)
+                    .toggleStyle(.checkbox)
+                    .labelsHidden()
+                    .help("Show \(device.model) in the grid")
+            }
             Image(systemName: "smartphone")
                 .font(.system(size: 15, weight: .regular))
                 .frame(width: 32, height: 32)

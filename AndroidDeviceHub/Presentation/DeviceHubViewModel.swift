@@ -28,7 +28,11 @@ final class DeviceHubViewModel {
 
     var selection: AndroidDevice.ID?
     /// Show every ready device in a grid instead of the selected one.
-    var isMultiScreen = false
+    var isMultiScreen = false {
+        didSet { if isMultiScreen && !oldValue { seedMultiSelection() } }
+    }
+    /// Devices checked in the sidebar for the grid.
+    var multiSelection: Set<AndroidDevice.ID> = []
     var searchText = ""
     var errorMessage: String?
     /// Result of a Wi-Fi switch or disconnect, shown in an alert.
@@ -63,6 +67,29 @@ final class DeviceHubViewModel {
     }
 
     func start() { monitor.start() }
+
+    /// Devices the grid shows: checked and ready.
+    var multiDevices: [AndroidDevice] {
+        devices.filter { $0.state == .device && multiSelection.contains($0.id) }
+    }
+
+    func setChecked(_ checked: Bool, for device: AndroidDevice) {
+        if checked { multiSelection.insert(device.id) } else { multiSelection.remove(device.id) }
+    }
+
+    func checkAll(_ checked: Bool) {
+        multiSelection = checked ? Set(devices.filter { $0.state == .device }.map(\.id)) : []
+    }
+
+    /// First time in the mode: start from what the user is already looking at.
+    private func seedMultiSelection() {
+        guard multiSelection.isEmpty else { return }
+        let streaming = devices.filter { sessions[$0.id]?.status == .running }.map(\.id)
+        multiSelection = Set(streaming)
+        if let selection, devices.contains(where: { $0.id == selection && $0.state == .device }) {
+            multiSelection.insert(selection)
+        }
+    }
 
     func session(for device: AndroidDevice) -> ScrcpySession {
         if let existing = sessions[device.id] { return existing }
