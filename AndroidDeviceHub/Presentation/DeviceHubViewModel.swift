@@ -27,6 +27,8 @@ final class DeviceHubViewModel {
     private(set) var installStatus: [AndroidDevice.ID: InstallStatus] = [:]
 
     var selection: AndroidDevice.ID?
+    /// Show every ready device in a grid instead of the selected one.
+    var isMultiScreen = false
     var searchText = ""
     var errorMessage: String?
     /// Result of a Wi-Fi switch or disconnect, shown in an alert.

@@ -16,7 +16,8 @@ struct DeviceHubView: View {
         } detail: {
             detail
         }
-        .navigationTitle(viewModel.selectedDevice?.model ?? "Android Device Hub")
+        .navigationTitle(
+            viewModel.isMultiScreen ? "Multi Screen" : viewModel.selectedDevice?.model ?? "Android Device Hub")
         .navigationSubtitle(subtitle)
         .toolbar { toolbar }
         .frame(minWidth: 760, minHeight: 520)
@@ -32,13 +33,21 @@ struct DeviceHubView: View {
     }
 
     private var subtitle: String {
+        if viewModel.isMultiScreen {
+            let streaming = viewModel.devices.filter {
+                $0.state == .device && viewModel.existingSession(for: $0)?.status == .running
+            }.count
+            return "\(streaming) streaming"
+        }
         guard let device = viewModel.selectedDevice else { return "" }
         return device.androidVersion.map { "Android \($0)" } ?? ""
     }
 
     @ViewBuilder
     private var detail: some View {
-        if let device = viewModel.selectedDevice {
+        if viewModel.isMultiScreen {
+            MultiScreenView(viewModel: viewModel)
+        } else if let device = viewModel.selectedDevice {
             DeviceDetailView(
                 device: device, session: viewModel.session(for: device))
                 .id(device.id)
@@ -86,6 +95,15 @@ struct DeviceHubView: View {
 
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
+        ToolbarItem {
+            Toggle(
+                "Multi Screen", systemImage: "square.grid.2x2",
+                isOn: $viewModel.isMultiScreen
+            )
+            .toggleStyle(.button)
+            .help("Show all devices at once")
+        }
+        ToolbarSpacer(.fixed)
         ToolbarItemGroup {
             Group {
                 Button("Back", systemImage: "chevron.backward") { send(.back) }
