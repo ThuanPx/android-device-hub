@@ -13,9 +13,17 @@ enum InstallStatus: Equatable {
     case failed(String)
 }
 
+struct PendingClear: Identifiable {
+    let device: AndroidDevice
+    let package: String
+    var id: String { "\(device.id)/\(package)" }
+}
+
 @MainActor
 @Observable
 final class DeviceHubViewModel {
+    /// App whose data the user is about to wipe; set while the confirmation dialog is open.
+    var pendingClear: PendingClear?
     private(set) var installStatus: [AndroidDevice.ID: InstallStatus] = [:]
 
     var selection: AndroidDevice.ID?
@@ -229,6 +237,43 @@ final class DeviceHubViewModel {
     func disconnect(_ device: AndroidDevice) async {
         sessions[device.id]?.stop()
         notice = await adbMessage(["disconnect", device.id])
+    }
+
+    // MARK: Clear app data
+
+    /// Package of the window that has focus on the phone, or nil (lock screen, no focus).
+    private func foregroundPackage(of device: AndroidDevice) async -> String? {
+        guard let text = try? await adb.runText(["-s", device.id, "shell", "dumpsys", "window"])
+        else { return nil }
+        // Multi-display phones print one mCurrentFocus line per display; take the one naming a window.
+        guard let range = text.range(
+            of: #"mCurrentFocus=Window\{[0-9a-f]+ u\d+ ([A-Za-z0-9_.]+)/"#, options: .regularExpression)
+        else { return nil }
+        let match = String(text[range])
+        return match.split(separator: " ").last?.split(separator: "/").first.map(String.init)
+    }
+
+    func requestClearData(for device: AndroidDevice) async {
+        guard let package = await foregroundPackage(of: device) else {
+            errorMessage = "No app is in the foreground on \(device.model)."
+            return
+        }
+        pendingClear = PendingClear(device: device, package: package)
+    }
+
+    func confirmClearData() async {
+        guard let pending = pendingClear else { return }
+        pendingClear = nil
+        do {
+            let result = try await adb.runText(
+                ["-s", pending.device.id, "shell", "pm", "clear", pending.package])
+            let text = result.trimmingCharacters(in: .whitespacesAndNewlines)
+            notice = text == "Success"
+                ? "Cleared data of \(pending.package)."
+                : "Could not clear \(pending.package): \(text)"
+        } catch {
+            errorMessage = error.localizedDescription
+        }
     }
 
     func stopAll() {

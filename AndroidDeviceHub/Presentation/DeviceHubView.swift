@@ -22,31 +22,13 @@ struct DeviceHubView: View {
         .frame(minWidth: 760, minHeight: 520)
         .task { viewModel.start() }
         .onChange(of: viewModel.devices) { viewModel.reconcileSessions() }
-        .onChange(of: adbPath) { viewModel.settingsChanged() }
-        .onChange(of: serverPath) { viewModel.settingsChanged() }
-        .onChange(of: maxSize) { viewModel.settingsChanged() }
-        .onChange(of: bitRate) { viewModel.settingsChanged() }
-        .onChange(of: maxFPS) { viewModel.settingsChanged() }
-        .alert(
-            "Wi-Fi",
-            isPresented: Binding(
-                get: { viewModel.notice != nil },
-                set: { if !$0 { viewModel.notice = nil } })
-        ) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text(viewModel.notice ?? "")
-        }
-        .alert(
-            "Error",
-            isPresented: Binding(
-                get: { viewModel.errorMessage != nil },
-                set: { if !$0 { viewModel.errorMessage = nil } })
-        ) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text(viewModel.errorMessage ?? "")
-        }
+        .onChange(of: settingsSignature) { viewModel.settingsChanged() }
+        .modifier(DeviceHubDialogs(viewModel: viewModel))
+    }
+
+    /// Any change here makes idle sessions pick up the new adb path or stream options.
+    private var settingsSignature: String {
+        "\(adbPath)|\(serverPath)|\(maxSize)|\(bitRate)|\(maxFPS)"
     }
 
     private var subtitle: String {
@@ -128,15 +110,11 @@ struct DeviceHubView: View {
                     guard let device = viewModel.selectedDevice else { return }
                     Task { await viewModel.saveScreenshot(of: device) }
                 }
-                Button("Zoom Out", systemImage: "minus.magnifyingglass") {
-                    activeSession?.zoom = max(1, (activeSession?.zoom ?? 1) - 0.25)
+                Button("Clear App Data", systemImage: "trash") {
+                    guard let device = viewModel.selectedDevice else { return }
+                    Task { await viewModel.requestClearData(for: device) }
                 }
-                Button("Fit", systemImage: "arrow.up.left.and.arrow.down.right") {
-                    activeSession?.zoom = 1
-                }
-                Button("Zoom In", systemImage: "plus.magnifyingglass") {
-                    activeSession?.zoom = min(3, (activeSession?.zoom ?? 1) + 0.25)
-                }
+                .help("Clear data of the app in the foreground")
             }
             .disabled(runningSession == nil)
         }
@@ -153,6 +131,16 @@ struct DeviceHubView: View {
                 }
                 Button("Close Panels", systemImage: "chevron.up") { runningSession?.collapsePanels() }
                 Button("Rotate", systemImage: "rotate.right") { runningSession?.rotateDevice() }
+                Divider()
+                Button("Zoom In", systemImage: "plus.magnifyingglass") {
+                    activeSession?.zoom = min(3, (activeSession?.zoom ?? 1) + 0.25)
+                }
+                Button("Zoom Out", systemImage: "minus.magnifyingglass") {
+                    activeSession?.zoom = max(1, (activeSession?.zoom ?? 1) - 0.25)
+                }
+                Button("Fit to Window", systemImage: "arrow.up.left.and.arrow.down.right") {
+                    activeSession?.zoom = 1
+                }
                 Divider()
                 Toggle("Screen Off", isOn: Binding(
                     get: { runningSession?.isScreenOff ?? false },
@@ -205,5 +193,46 @@ private struct InstallBanner: View {
         .padding(.vertical, 10)
         .glassEffect(.regular, in: .capsule)
         .frame(maxWidth: 560)
+    }
+}
+
+/// Confirmation and result dialogs, kept out of `body` so it type-checks quickly.
+private struct DeviceHubDialogs: ViewModifier {
+    @Bindable var viewModel: DeviceHubViewModel
+
+    func body(content: Content) -> some View {
+        content
+            .confirmationDialog(
+                "Clear data?",
+                isPresented: Binding(
+                    get: { viewModel.pendingClear != nil },
+                    set: { if !$0 { viewModel.pendingClear = nil } }),
+                presenting: viewModel.pendingClear
+            ) { pending in
+                Button("Clear \(pending.package)", role: .destructive) {
+                    Task { await viewModel.confirmClearData() }
+                }
+            } message: { pending in
+                Text("This deletes all data of \(pending.package) on \(pending.device.model) and cannot be undone.")
+            }
+            .alert("Android Device Hub", isPresented: noticeBinding) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(viewModel.notice ?? "")
+            }
+            .alert("Error", isPresented: errorBinding) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(viewModel.errorMessage ?? "")
+            }
+    }
+
+    private var noticeBinding: Binding<Bool> {
+        Binding(get: { viewModel.notice != nil }, set: { if !$0 { viewModel.notice = nil } })
+    }
+
+    private var errorBinding: Binding<Bool> {
+        Binding(
+            get: { viewModel.errorMessage != nil }, set: { if !$0 { viewModel.errorMessage = nil } })
     }
 }
