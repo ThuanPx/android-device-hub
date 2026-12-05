@@ -3,6 +3,7 @@ import AVFoundation
 import Darwin
 import Foundation
 import Observation
+import os
 
 /// Thread-safe tail of the server's output, for error messages.
 private final class LogBuffer: @unchecked Sendable {
@@ -161,6 +162,7 @@ final class ScrcpySession {
         case failed(String)
     }
 
+    private nonisolated static let logger = Logger(subsystem: "app.android-device-hub", category: "stream")
     private static let remoteJar = "/data/local/tmp/scrcpy-server.jar"
     private static let serverVersion = "4.1"
 
@@ -538,6 +540,8 @@ final class ScrcpySession {
 
         var packetizer = H264Packetizer()
         var sawSession = false
+        // After a decoder reset, P-frames cannot be decoded; wait for a key frame.
+        var needsKeyFrame = false
         while let header = socket.readExactly(12) {
             if header[0] & 0x80 != 0 {
                 // Session packet: new video size (sent at start and on rotation).
@@ -559,11 +563,25 @@ final class ScrcpySession {
             } else if let sample = packetizer.makeSampleBuffer(
                 annexB: payload, pts: pts, isKey: isKey) {
                 guard !control.isCancelled else { break }
-                // Never drop P-frames: a gap would corrupt the picture until the next key
-                // frame, and scrcpy's default key-frame interval is 10 s.
-                if renderer.renderer.status == .failed { renderer.renderer.flush() }
-                renderer.renderer.enqueue(sample)
+                let video = renderer.renderer
+                // The renderer can stop decoding while `status` still reads `.rendering`
+                // (`requiresFlushToResumeDecoding`, e.g. after the display or GPU is
+                // interrupted): frames are then silently dropped and the picture freezes
+                // while input still works. Flush and ask the device for a key frame now.
+                if video.status == .failed || video.requiresFlushToResumeDecoding {
+                    Self.logger.error(
+                        "renderer reset: status=\(video.status.rawValue) error=\(video.error?.localizedDescription ?? "none", privacy: .public) requiresFlush=\(video.requiresFlushToResumeDecoding)")
+                    video.flush()
+                    needsKeyFrame = true
+                    if sender.isConnected { sender.send(ControlMessage.resetVideo) }
+                }
                 recorder.recorder?.append(sample, isKey: isKey)
+                if needsKeyFrame {
+                    guard isKey else { continue }
+                    needsKeyFrame = false
+                }
+                // Otherwise never drop P-frames: a gap corrupts the picture until the next key frame.
+                video.enqueue(sample)
             }
         }
         if !control.isCancelled { onFinish(.streamEnded(log.text)) }
