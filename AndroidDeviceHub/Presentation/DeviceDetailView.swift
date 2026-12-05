@@ -16,12 +16,25 @@ struct DeviceDetailView: View {
         }
     }
 
+    /// Full layout when there is room; drops the phone drawing, then the subtitle, as the window shrinks.
     private var idle: some View {
+        ViewThatFits(in: .vertical) {
+            idleContent(showPhone: true, showSubtitle: true)
+            idleContent(showPhone: false, showSubtitle: true)
+            idleContent(showPhone: false, showSubtitle: false)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background { AmbientBackground() }
+    }
+
+    private func idleContent(showPhone: Bool, showSubtitle: Bool) -> some View {
         VStack(spacing: 6) {
-            GlassPhone(isBusy: session.status == .starting)
-                .padding(.bottom, 22)
-            Text(device.model).font(.title2.bold())
-            Text(subtitle).foregroundStyle(.secondary)
+            if showPhone {
+                GlassPhone(isBusy: session.status == .starting)
+                    .padding(.bottom, 22)
+            }
+            Text(device.model).font(.title2.bold()).lineLimit(1).minimumScaleFactor(0.6)
+            if showSubtitle { Text(subtitle).foregroundStyle(.secondary).lineLimit(1) }
             Button {
                 Task { await session.start() }
             } label: {
@@ -35,10 +48,9 @@ struct DeviceDetailView: View {
             .controlSize(.large)
             .tint(.green)
             .disabled(device.state != .device || session.status == .starting)
-            .padding(.top, 16)
+            .padding(.top, showPhone ? 16 : 8)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background { AmbientBackground() }
+        .padding(8)
     }
 
     private var subtitle: String {

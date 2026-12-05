@@ -12,7 +12,7 @@ struct DeviceHubView: View {
     var body: some View {
         NavigationSplitView {
             DeviceSidebarView(viewModel: viewModel)
-                .navigationSplitViewColumnWidth(min: 240, ideal: 300, max: 400)
+                .navigationSplitViewColumnWidth(min: 170, ideal: 300, max: 400)
         } detail: {
             detail
         }
@@ -20,7 +20,7 @@ struct DeviceHubView: View {
             viewModel.isMultiScreen ? "Multi Screen" : viewModel.selectedDevice?.model ?? "Android Device Hub")
         .navigationSubtitle(subtitle)
         .toolbar { toolbar }
-        .frame(minWidth: 760, minHeight: 520)
+        .frame(minWidth: 220, minHeight: 160)
         .task { viewModel.start() }
         .onChange(of: viewModel.devices) { viewModel.reconcileSessions() }
         .onChange(of: settingsSignature) { viewModel.settingsChanged() }
