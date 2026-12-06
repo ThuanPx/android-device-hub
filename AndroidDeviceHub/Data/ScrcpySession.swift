@@ -542,6 +542,7 @@ final class ScrcpySession {
         var sawSession = false
         // After a decoder reset, P-frames cannot be decoded; wait for a key frame.
         var needsKeyFrame = false
+        let decoder = VideoDecoder(renderer: renderer.renderer)
         while let header = socket.readExactly(12) {
             if header[0] & 0x80 != 0 {
                 // Session packet: new video size (sent at start and on rotation).
@@ -580,8 +581,12 @@ final class ScrcpySession {
                     guard isKey else { continue }
                     needsKeyFrame = false
                 }
-                // Otherwise never drop P-frames: a gap corrupts the picture until the next key frame.
-                video.enqueue(sample)
+                // Never drop P-frames: a gap corrupts the picture until the next key frame.
+                if !decoder.decode(sample) {
+                    Self.logger.error("decode failed; waiting for a key frame")
+                    needsKeyFrame = true
+                    if sender.isConnected { sender.send(ControlMessage.resetVideo) }
+                }
             }
         }
         if !control.isCancelled { onFinish(.streamEnded(log.text)) }
