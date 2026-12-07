@@ -19,7 +19,7 @@ Pick a device in the sidebar, press **Start**, and its screen appears in the mai
 - Control the phone with mouse, trackpad and keyboard: tap, drag, scroll, pinch, typing (Vietnamese Telex works).
 - Clipboard sync: `Cmd+C` / `Cmd+X` copy from the phone, `Cmd+V` pastes from the Mac.
 - Toolbar: Back, Home, Recents, screenshot (PNG), screen recording (MP4), zoom, Stop.
-- Device menu: Power, Volume, Notifications, Quick Settings, Rotate, Screen Off, Stay Awake, Show Touches.
+- Device menu: Power, Volume, Notifications, Quick Settings, Screen Off, Stay Awake, Show Touches.
 - Drag an `.apk` onto a device to install it (several files are installed as split APKs). Any other file is pushed to `/sdcard/Download`.
 - Wi-Fi: connect by `IP:port`, pair with a code (Android 11+), or right-click a USB device and choose **Switch to Wi-Fi**.
 - Video limits in Settings: max size, bit rate, max FPS.

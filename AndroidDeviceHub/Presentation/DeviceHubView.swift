@@ -108,6 +108,7 @@ struct DeviceHubView: View {
                 Button("Back", systemImage: "chevron.backward") { send(.back) }
                 Button("Home", systemImage: "circle") { send(.home) }
                 Button("Recents", systemImage: "square.on.square") { send(.recents) }
+                Button("Rotate", systemImage: "rotate.right") { runningSession?.rotateDevice() }
             }
             .disabled(runningSession == nil)
         }
@@ -147,7 +148,6 @@ struct DeviceHubView: View {
                     runningSession?.expandQuickSettings()
                 }
                 Button("Close Panels", systemImage: "chevron.up") { runningSession?.collapsePanels() }
-                Button("Rotate", systemImage: "rotate.right") { runningSession?.rotateDevice() }
                 Divider()
                 Button("Zoom In", systemImage: "plus.magnifyingglass") {
                     activeSession?.zoom = min(3, (activeSession?.zoom ?? 1) + 0.25)
