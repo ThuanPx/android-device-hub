@@ -227,7 +227,7 @@ private struct DeviceHubDialogs: ViewModifier {
                 presenting: viewModel.pendingClear
             ) { pending in
                 Button("Clear \(pending.package)", role: .destructive) {
-                    Task { await viewModel.confirmClearData() }
+                    Task { await viewModel.confirmClearData(pending) }
                 }
             } message: { pending in
                 Text("This deletes all data of \(pending.package) on \(pending.device.model) and cannot be undone.")

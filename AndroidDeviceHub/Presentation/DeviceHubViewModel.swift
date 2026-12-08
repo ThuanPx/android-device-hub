@@ -290,8 +290,7 @@ final class DeviceHubViewModel {
         pendingClear = PendingClear(device: device, package: package)
     }
 
-    func confirmClearData() async {
-        guard let pending = pendingClear else { return }
+    func confirmClearData(_ pending: PendingClear) async {
         pendingClear = nil
         do {
             let result = try await adb.runText(
